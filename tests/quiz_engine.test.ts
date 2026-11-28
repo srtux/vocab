@@ -26,7 +26,8 @@ describe('QuizEngine', () => {
     const snap = engine.buildDeck('all');
 
     expect(snap.deckLength).toBe(DEFAULT_SET_SIZE);
-    expect(engine.state.stage).toBe('hidden');
+    expect(engine.state.stage).toBe('choosing');
+    expect(engine.state.options.length).toBe(4);
 
     const fullEngine = new QuizEngine({setSize: WORDS.length});
     fullEngine.state.stats.words = Object.fromEntries(

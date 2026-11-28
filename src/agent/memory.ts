@@ -58,9 +58,9 @@ export function createDefaultTutorMemory(): TutorMemorySnapshot {
   return {
     preferences: {
       verbosity: 'ultra-brief',
-      spellNewWords: true,
-      autoAdvance: false,
-      pacing: 'normal',
+      spellNewWords: false,
+      autoAdvance: true,
+      pacing: 'fast',
       language: 'en',
     },
     uiAdaptations: {

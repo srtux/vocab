@@ -82,11 +82,8 @@ export class CardView {
   private readonly hintBanner: HTMLElement | null;
   private readonly hintText: HTMLElement | null;
 
-  private readonly stageHidden: HTMLElement;
   private readonly stageChoose: HTMLElement;
   private readonly stageGraded: HTMLElement;
-  private readonly hiddenSub: HTMLElement;
-  private readonly revealLabel: HTMLElement;
 
   private readonly chooseLabel: HTMLElement;
   private readonly choicesGrid: HTMLElement;
@@ -150,11 +147,8 @@ export class CardView {
     this.hintBanner = document.getElementById('card-hint-banner');
     this.hintText = document.getElementById('card-hint-text');
 
-    this.stageHidden = requireEl('stage-hidden');
     this.stageChoose = requireEl('stage-choose');
     this.stageGraded = requireEl('stage-graded');
-    this.hiddenSub = requireEl('hidden-sub');
-    this.revealLabel = requireEl('btn-reveal-label');
 
     this.chooseLabel = requireEl('choose-label');
     this.choicesGrid = requireEl('choices-grid');
@@ -413,9 +407,8 @@ export class CardView {
     } else {
       this.cKicker.textContent = 'Spell the word for this sketch';
       this.cHeadline.classList.add('hidden');
-      this.cSubprompt.textContent =
-        state.stage === 'hidden' ? '' : w.definition;
-      this.cSubprompt.classList.toggle('hidden', state.stage === 'hidden');
+      this.cSubprompt.textContent = w.definition;
+      this.cSubprompt.classList.remove('hidden');
     }
 
     if (this.hintBanner && this.hintText) {
@@ -423,30 +416,9 @@ export class CardView {
       this.hintBanner.classList.toggle('hidden', !state.hintText);
     }
 
-    // One step at a time: the reveal button, then the answer area, then the feedback.
-    this.stageHidden.classList.toggle('hidden', state.stage !== 'hidden');
+    // Choices are always visible immediately; switch to feedback once graded.
     this.stageChoose.classList.toggle('hidden', state.stage !== 'choosing');
     this.stageGraded.classList.toggle('hidden', state.stage !== 'graded');
-
-    if (state.stage === 'hidden') {
-      if (state.mode === 'ai') {
-        this.hiddenSub.textContent =
-          'Say your answer out loud, or ask Polly for a hint.';
-        this.revealLabel.textContent = 'Show 4 choices instead';
-      } else if (state.mode === 'word2def') {
-        this.hiddenSub.textContent =
-          'Think of the meaning first, then check yourself.';
-        this.revealLabel.textContent = 'Show choices';
-      } else if (state.mode === 'blank') {
-        this.hiddenSub.textContent =
-          'Guess the missing word first, then check yourself.';
-        this.revealLabel.textContent = 'Show choices';
-      } else {
-        this.hiddenSub.textContent =
-          'Study the sketch, then reveal the clue and spell the word.';
-        this.revealLabel.textContent = 'Show the clue';
-      }
-    }
 
     const isGraded = state.stage === 'graded';
     this.typeInput.disabled = isGraded;

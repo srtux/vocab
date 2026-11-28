@@ -314,8 +314,14 @@ export class QuizEngine {
   }
 
   private resetCurrentCardStage(): void {
-    this.state.stage = 'hidden';
-    this.state.options = [];
+    const w = this.state.setComplete
+      ? undefined
+      : this.state.deck[this.state.index];
+    this.state.stage = w ? 'choosing' : 'hidden';
+    this.state.options =
+      w && this.state.mode !== 'type'
+        ? shuffle([w, ...this.pickDistractors(w, 3)])
+        : [];
     this.state.chosenIndex = -1;
     this.state.wasCorrect = false;
     this.state.lastPoints = 0;

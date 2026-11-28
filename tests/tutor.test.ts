@@ -114,7 +114,7 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     expect(groupRes.groupName).toBe('Abundance & Scarcity');
 
     const hintRes = await runTool('show_hint', {hint: 'Check the prefix.'});
-    expect((hintRes as {stage: string}).stage).toBe('hidden');
+    expect((hintRes as {stage: string}).stage).toBe('choosing');
     expect(game.state.hintText).toBe('Check the prefix.');
 
     const gradeRes = (await runTool('grade_spoken_answer', {
@@ -251,8 +251,11 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     await tutor.start({apiKey: 'key-brief', enableMicrophone: false});
     await Promise.resolve();
 
-    // System instruction enforces brief spelling, brisk upbeat tone, and forbids filler.
-    expect(capturedInstruction).toContain('spell it letter-by-letter');
+    // System instruction enforces no spelling by default, auto-advance, brisk upbeat tone, and forbids filler.
+    expect(capturedInstruction).toContain(
+      'NEVER spell words out letter-by-letter',
+    );
+    expect(capturedInstruction).toContain('immediately call `next_card`');
     expect(capturedInstruction).toContain('NEVER say robotic filler');
     expect(capturedInstruction).toContain('brisk, upbeat, lively pace');
     expect(buildSystemInstruction(memory.getSnapshot())).toContain(
@@ -269,10 +272,10 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     // Tool-driven card change must NOT inject a duplicate synthetic user turn.
     expect(sentTexts.length).toBe(countBeforeTool);
 
-    // Manual player card switch DOES send a single brief prompt (no "what does ... mean").
+    // Manual player card switch DOES send a single brief prompt (no spelling, no "what does ... mean").
     game.stepCard(1);
     expect(sentTexts.length).toBe(countBeforeTool + 1);
-    expect(sentTexts[sentTexts.length - 1]).toContain('spell it aloud');
+    expect(sentTexts[sentTexts.length - 1]).toContain('Do NOT spell it out');
     expect(sentTexts[sentTexts.length - 1].toLowerCase()).not.toContain(
       'what does',
     );

@@ -91,10 +91,29 @@ export function createGameController(): GameController {
     );
   }
 
-  function syncAfterGrade(): void {
+  let autoAdvanceTimer: number | undefined;
+
+  function clearAutoAdvance(): void {
+    if (autoAdvanceTimer !== undefined) {
+      clearTimeout(autoAdvanceTimer);
+      autoAdvanceTimer = undefined;
+    }
+  }
+
+  function syncAfterGrade(autoAdvance = false): void {
+    clearAutoAdvance();
     viewCard.updateScoreboard();
     viewCard.renderTierBar();
     viewCard.renderCard();
+    if (autoAdvance && engine.state.stage === 'graded') {
+      const delayMs = engine.state.wasCorrect ? 1100 : 2100;
+      autoAdvanceTimer = window.setTimeout(() => {
+        autoAdvanceTimer = undefined;
+        if (engine.state.stage === 'graded') {
+          stepCard(1);
+        }
+      }, delayMs);
+    }
   }
 
   function buildDeck(
@@ -102,6 +121,7 @@ export function createGameController(): GameController {
     groupId: string = engine.state.group,
     opts?: {includeKnown?: boolean},
   ): GameSnapshot {
+    clearAutoAdvance();
     return appTelemetry.withSpan(
       'quiz.deck_build',
       {
@@ -115,6 +135,7 @@ export function createGameController(): GameController {
           'app.deck.length': snap.deckLength,
           'app.quiz.group_name': snap.groupName,
         });
+        if (engine.state.mode === 'type') viewCard.clearTypePrompt();
         viewCard.renderTierBar();
         viewCard.renderGroupBar();
         viewCard.renderCard();
@@ -128,6 +149,7 @@ export function createGameController(): GameController {
   }
 
   function curateDeck(opts: CustomDeckOptions): GameSnapshot {
+    clearAutoAdvance();
     return appTelemetry.withSpan(
       'quiz.curate_deck',
       {
@@ -139,6 +161,7 @@ export function createGameController(): GameController {
       (span) => {
         const snap = engine.buildCustomDeck(opts);
         span.setAttribute('app.deck.length', snap.deckLength);
+        if (engine.state.mode === 'type') viewCard.clearTypePrompt();
         viewCard.renderTierBar();
         viewCard.renderGroupBar();
         viewCard.renderCard();
@@ -148,16 +171,19 @@ export function createGameController(): GameController {
   }
 
   function jumpToWord(word: string): GameSnapshot | null {
+    clearAutoAdvance();
     const snap = engine.jumpToWord(word);
     if (!snap) return null;
     appTelemetry.log('INFO', 'quiz.jump_to_word', `Jumped to "${word}"`, {
       'app.word': word,
     });
+    if (engine.state.mode === 'type') viewCard.clearTypePrompt();
     viewCard.renderCard();
     return snap;
   }
 
   function setMode(mode: QuizMode): GameSnapshot {
+    clearAutoAdvance();
     const snap = engine.setMode(mode);
     appTelemetry.log('INFO', 'quiz.mode_change', `Switched mode to ${mode}`, {
       'app.quiz.mode': mode,
@@ -168,6 +194,7 @@ export function createGameController(): GameController {
     if (mode === 'bank') {
       viewBank.render();
     } else {
+      if (mode === 'type') viewCard.clearTypePrompt();
       viewCard.renderCard();
     }
     return snap;
@@ -199,7 +226,7 @@ export function createGameController(): GameController {
           'app.streak': engine.state.streak,
         },
       );
-      syncAfterGrade();
+      syncAfterGrade(true);
     }
     return engine.getSnapshot();
   }
@@ -224,7 +251,7 @@ export function createGameController(): GameController {
           'app.streak': engine.state.streak,
         },
       );
-      syncAfterGrade();
+      syncAfterGrade(true);
     }
   }
 
@@ -247,7 +274,7 @@ export function createGameController(): GameController {
           'app.streak': res.streak,
         },
       );
-      syncAfterGrade();
+      syncAfterGrade(false);
     }
     return res;
   }
@@ -259,7 +286,9 @@ export function createGameController(): GameController {
   }
 
   function stepCard(delta: number): GameSnapshot {
+    clearAutoAdvance();
     const snap = engine.stepCard(delta);
+    if (engine.state.mode === 'type') viewCard.clearTypePrompt();
     viewCard.renderCard();
     return snap;
   }
@@ -493,9 +522,9 @@ export function createGameController(): GameController {
       sfx.click();
       buildDeck(engine.state.tier);
     });
-    requireEl('btn-reveal-choices').addEventListener('click', () =>
-      revealChoices(),
-    );
+    document
+      .getElementById('btn-reveal-choices')
+      ?.addEventListener('click', () => revealChoices());
     requireEl('choices-grid').addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(
         '[data-choice]',
@@ -664,6 +693,7 @@ export function createGameController(): GameController {
   }
 
   function dispose(): void {
+    clearAutoAdvance();
     if (animTimer !== undefined) {
       clearInterval(animTimer);
       animTimer = undefined;

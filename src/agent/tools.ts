@@ -54,6 +54,12 @@ export function createVocabTools(
     fn: () => T,
   ): T {
     const callId = `call_${++toolCallSeq}`;
+    let serializedArgs: string | undefined;
+    try {
+      serializedArgs = JSON.stringify(args);
+    } catch {
+      serializedArgs = '[unserializable]';
+    }
     const exec = (): T =>
       tel.withSpan(
         `execute_tool ${name}`,
@@ -62,7 +68,7 @@ export function createVocabTools(
           'gen_ai.tool.name': name,
           'gen_ai.tool.type': 'function',
           'gen_ai.tool.call.id': callId,
-          'gen_ai.tool.call.arguments': JSON.stringify(args),
+          'gen_ai.tool.call.arguments': serializedArgs,
         },
         (span) => {
           const result = fn();

@@ -48,13 +48,14 @@ const MODEL_NAME_RE = /^[a-zA-Z0-9._-]{3,100}$/;
 /** Builds the dynamic system instruction incorporating persisted learner memory. */
 export function buildSystemInstruction(memory?: TutorMemorySnapshot): string {
   const spellRule =
-    memory?.preferences.spellNewWords === false
-      ? 'Say the word briskly on its own (skip spelling unless asked).'
-      : 'Say the word briskly and spell it letter-by-letter (e.g. "Plucky. P-L-U-C-K-Y.").';
+    memory?.preferences.spellNewWords === true
+      ? 'Say the word briskly and spell it letter-by-letter (the student asked for spelling).'
+      : 'Say the word briskly aloud on its own (e.g. "Plucky."). NEVER spell words out letter-by-letter — the word is already written on screen (only spell if the student explicitly asks).';
 
-  const autoAdvanceRule = memory?.preferences.autoAdvance
-    ? 'After grading, immediately call `next_card` and announce the next word.'
-    : 'After grading, stop and let the player lead (or call `next_card` right away if they say "next").';
+  const autoAdvanceRule =
+    memory?.preferences.autoAdvance === false
+      ? 'After grading, stop and let the player lead (or call `next_card` right away if they say "next").'
+      : 'After grading, give a quick upbeat reaction, immediately call `next_card`, and say the next word briskly.';
 
   const memoryBlock = memory
     ? `\n\n[Learner Memory]\n${formatMemoryForPrompt(memory)}`
@@ -190,7 +191,7 @@ function formatBriefWordDirective(
 ): string {
   return spellNewWords
     ? `Say "${word}" and spell it aloud letter-by-letter. No greeting or filler.`
-    : `Say "${word}" aloud. No greeting or filler.`;
+    : `Say "${word}" briskly aloud. Do NOT spell it out. No greeting or filler.`;
 }
 
 /**
