@@ -73,6 +73,19 @@
                 <li><span class="kbd-chip">M</span> sound &middot; <span class="kbd-chip">T</span> theme</li>
               </ul>
             </details>
+            <details class="disclosure">
+              <summary class="menu-item">Telemetry (OTel)</summary>
+              <div class="otel-panel stack-sm">
+                <span id="otel-count" class="text-xs text-muted tabular">0 spans &middot; 0 logs</span>
+                <label class="field-label font-hand" for="otel-endpoint">OTLP HTTP endpoint (optional)</label>
+                <div class="row gap-xs">
+                  <input id="otel-endpoint" type="url" spellcheck="false" placeholder="http://localhost:4318" class="input-field input-compact otel-input" />
+                  <button id="btn-otel-save" type="button" class="sketch-btn btn-compact font-hand" data-menu-keep>Save</button>
+                </div>
+                <button id="btn-otel-export" type="button" class="menu-item" data-menu-keep>Export OTel JSON</button>
+                <span id="otel-status" class="hidden text-xs text-muted"></span>
+              </div>
+            </details>
           </div>
         </details>
       </div>

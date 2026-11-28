@@ -580,6 +580,7 @@ body {
   height: 0;
   min-height: min(100%, calc(100vh - 32px));
   max-height: calc(100vh - 32px);
+  overflow-y: auto;
   padding: 18px;
   background: var(--card);
   border: 2px solid color-mix(in srgb, var(--fg) 26%, transparent);
@@ -706,4 +707,87 @@ body {
   body {
     transition: none !important;
   }
+}
+
+/* ---------- Dynamic study surfaces (A2UI) & adaptive UI modes ---------- */
+.stack-xs > * + * { margin-top: 6px; }
+.a2ui-card { text-align: left; }
+.a2ui-head { align-items: center; }
+.a2ui-title { font-size: 15px; }
+.a2ui-kind-pill { font-size: 11px; }
+.a2ui-close-btn { padding: 2px 8px; font-size: 16px; line-height: 1; }
+.a2ui-subtitle { margin: 0; font-size: 13px; color: var(--muted); }
+.a2ui-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.a2ui-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background-color: var(--card);
+  border: 1.5px solid var(--border);
+}
+.a2ui-item-label { font-size: 13px; font-weight: 800; }
+.a2ui-item-detail { font-size: 13px; color: var(--fg); }
+.a2ui-chip { font-size: 11px; background-color: var(--card); }
+.a2ui-tip { font-style: italic; }
+
+.otel-panel { padding: 4px 12px 8px; }
+.otel-input { flex: 1; min-width: 140px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.btn-compact { padding: 4px 10px; font-size: 12px; }
+
+html.ui-scale-compact .card-headline { font-size: 36px; }
+html.ui-scale-compact .play-canvas { height: 150px; }
+html.ui-scale-compact .sketch-card { padding: 14px 20px 12px; }
+html.ui-scale-large .card-headline { font-size: 56px; }
+html.ui-scale-large .graded-def,
+html.ui-scale-large .choice-label-def { font-size: 18px; }
+html.ui-hide-sketch .sketch-paper-frame { display: none; }
+html.ui-hide-group-badge .card-group-pill { display: none; }
+html.ui-focus-mode .top-bar,
+html.ui-focus-mode .play-toolbar,
+html.ui-focus-mode .card-footer { opacity: 0.35; transition: opacity 0.15s ease; }
+html.ui-focus-mode .top-bar:hover,
+html.ui-focus-mode .play-toolbar:hover,
+html.ui-focus-mode .card-footer:hover { opacity: 1; }
+
+html[data-accent="calm"] {
+  --bg: #eef3f7;
+  --card: #f9fbfd;
+  --content: #e3ecf3;
+  --primary: #1d4ed8;
+}
+html.dark[data-accent="calm"] {
+  --bg: #111827;
+  --card: #1b2434;
+  --content: #243044;
+}
+html[data-accent="warm"] {
+  --bg: #fbf2e4;
+  --card: #fffaf0;
+  --content: #f4e4cc;
+  --primary: #c2410c;
+}
+html.dark[data-accent="warm"] {
+  --bg: #1c1613;
+  --card: #271f1a;
+  --content: #332822;
+}
+html[data-accent="high-contrast"] {
+  --bg: #ffffff;
+  --card: #ffffff;
+  --content: #f3f4f6;
+  --fg: #000000;
+  --muted: #1f2937;
+  --border: #000000;
+  --primary: #0000ee;
+}
+html.dark[data-accent="high-contrast"] {
+  --bg: #000000;
+  --card: #0a0a0a;
+  --content: #171717;
+  --fg: #ffffff;
+  --muted: #e5e7eb;
+  --border: #ffffff;
+  --primary: #93c5fd;
 }

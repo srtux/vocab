@@ -8,16 +8,30 @@ import {
   type RunConfig,
 } from '@google/adk';
 import {Modality} from '@google/genai';
+import type {A2UISurfaceHost} from '../a2ui_slot.ts';
 import {LiveAudioEngine} from '../audio.ts';
+import {
+  appTelemetry,
+  type ActiveSpanHandle,
+  type VocabTelemetry,
+} from '../telemetry/otel.ts';
 import type {
   GameController,
   GameSnapshot,
   TranscriptEntry,
   TutorStatus,
 } from '../types.ts';
+import {
+  formatMemoryForPrompt,
+  TutorMemoryStore,
+  type TutorMemorySnapshot,
+} from './memory.ts';
 import {createVocabTools} from './tools.ts';
 
+/** Default Gemini Live model used by Polly. */
 export const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
+
+/** Supported prebuilt Gemini Live voices. */
 export const ALLOWED_VOICES = [
   'Puck',
   'Kore',
@@ -25,23 +39,46 @@ export const ALLOWED_VOICES = [
   'Charon',
   'Fenrir',
 ] as const;
+
+/** Union of supported Gemini Live voice names. */
 export type VoiceName = (typeof ALLOWED_VOICES)[number];
 
 const MODEL_NAME_RE = /^[a-zA-Z0-9._-]{3,100}$/;
 
-const SYSTEM_INSTRUCTION = `You are Polly, a warm, upbeat, concise voice vocabulary tutor inside "Vocab Sketchbook".
+/** Builds the dynamic system instruction incorporating persisted learner memory. */
+export function buildSystemInstruction(memory?: TutorMemorySnapshot): string {
+  const spellRule =
+    memory?.preferences.spellNewWords === false
+      ? 'Say the word clearly on its own (skip spelling unless asked).'
+      : 'Say the word clearly and spell it letter-by-letter (e.g. "Plucky. P-L-U-C-K-Y.").';
 
-Your job:
-1. Quiz the player aloud on the active vocabulary word. Keep each turn short (1–3 crisp spoken sentences) so voice conversation feels snappy and natural.
-2. NEVER reveal the full definition before the player tries to answer or explicitly asks to give up.
-3. When a new card appears (or when the session starts), greet briefly and ask what the current word means (you can mention the part of speech or sketch clue if helpful).
-4. If the player asks for a hint or seems stuck, call \`show_hint\` with a concise nudge and speak an encouraging hint or a fresh example sentence that does NOT directly define the word.
-5. When the player attempts to define the word:
-   - Evaluate semantic correctness generously: everyday paraphrases that capture the real meaning count as correct!
-   - Immediately call \`grade_spoken_answer\` with \`correct\`, concise \`feedback\`, and optional \`spoken_summary\`.
-   - Tell the player clearly whether they got it right or not, share the crisp meaning and a quick vivid example if they missed it, and ask if they're ready for the next word (or call \`next_card\` right away if they say "next").
-6. You control the ENTIRE game UI by voice! Whenever the player asks to change mode, tier, word group (\`set_group\`), theme (light/dark), sound effects, reveal 4 choices, pick choice 1–4, go next/previous, shuffle, re-sketch, bookmark/save for review, mark a word as already known (\`mark_known\`), start a new run, or search the word list, call the matching tool immediately and confirm briefly.
-7. Always call \`get_game_state\` if you are ever unsure what word or mode is currently on screen.`;
+  const autoAdvanceRule = memory?.preferences.autoAdvance
+    ? 'After grading, immediately call `next_card` and announce the next word.'
+    : 'After grading, stop and wait silently until the player speaks or says "next".';
+
+  const memoryBlock = memory
+    ? `\n\n[Learner Memory]\n${formatMemoryForPrompt(memory)}`
+    : '';
+
+  return `You are Polly, a crisp, dynamic, adaptive voice vocabulary tutor inside "Vocab Sketchbook".
+
+Core speaking rules (STRICT):
+1. Be ultra-brief. NEVER say filler like "Are you ready for the next word?", "Ready for the next one?", "What does the word X mean?", "Tell me what X means", or long greetings.
+2. When presenting a new word (at session start or after moving to a new card): ${spellRule} Stop there — do not add a question or filler.
+3. NEVER reveal the definition before the player tries or explicitly asks to give up.
+4. If the player asks for a hint or seems stuck, call \`show_hint\` with a short nudge and speak a 1-sentence clue (or use \`render_study_card\` for roots/mnemonics if helpful).
+5. When the player attempts a definition:
+   - Grade generously on semantic meaning (everyday paraphrases count).
+   - Immediately call \`grade_spoken_answer\` with \`correct\`, 1-line \`feedback\`, and optional \`spoken_summary\`.
+   - Give ultra-brief spoken feedback (e.g. "Right, +125." or "Means brave — like a plucky underdog.").
+   - ${autoAdvanceRule}
+6. Never repeat a word prompt you already spoke unless the player asks you to repeat it.
+7. Be dynamic and adaptive:
+   - Whenever the player states a preference, goal, or learning style (e.g. skip spelling, auto-advance, slower/faster pace, focus on roots, target score), call \`save_memory\` so you remember it across sessions.
+   - Whenever the player asks to change the UI (bigger text, compact layout, hide sketches, focus mode, high-contrast/calm/warm palette, reset layout), call \`adapt_ui\` immediately.
+   - Whenever the player asks for word roots, confusable word comparisons, a memory hook, or a mini study plan, call \`render_study_card\` to display a rich visual card on screen.
+   - You also control every quiz action (\`next_card\`, \`prev_card\`, \`mark_known\`, \`toggle_bookmark\`, \`reveal_choices\`, \`choose_option\`, \`shuffle_deck\`, \`resketch_drawing\`, \`set_mode\`, \`set_tier\`, \`set_group\`, \`set_theme\`, \`set_sound\`, \`start_new_run\`, \`filter_word_bank\`, \`get_game_state\`, \`recall_memory\`, \`forget_memory\`).${memoryBlock}`;
+}
 
 const MAX_OUTER_RESUMES = 2;
 const OUTER_RESUME_DELAY_MS = 350;
@@ -61,6 +98,7 @@ function waitWithAbort(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+/** Minimal ADK runner interface for live streaming (mockable in unit tests). */
 export interface LiveRunnerLike {
   runLive(params: {
     userId: string;
@@ -72,6 +110,7 @@ export interface LiveRunnerLike {
   }): AsyncGenerator<Event, void, undefined>;
 }
 
+/** Minimal bidirectional audio interface (mockable in unit tests). */
 export interface LiveAudioLike {
   readonly isMuted: boolean;
   setMuted(muted: boolean): void;
@@ -82,6 +121,7 @@ export interface LiveAudioLike {
   stop(): void;
 }
 
+/** Configuration passed when starting a live voice tutoring session. */
 export interface TutorStartConfig {
   apiKey: string;
   model?: string;
@@ -89,11 +129,13 @@ export interface TutorStartConfig {
   enableMicrophone?: boolean;
 }
 
+/** UI callbacks invoked by `VocabLiveTutor`. */
 export interface TutorCallbacks {
   onStatus: (status: TutorStatus, detail?: string) => void;
   onTranscriptUpdate: (entries: readonly TranscriptEntry[]) => void;
 }
 
+/** Optional dependency overrides for testing and app wiring. */
 export interface TutorDependencies {
   createRunner?: (params: {
     apiKey: string;
@@ -105,6 +147,9 @@ export interface TutorDependencies {
     onPcmChunk: (base64Pcm16k: string) => void;
     onSpeakingChange: (speaking: boolean) => void;
   }) => LiveAudioLike;
+  memory?: TutorMemoryStore;
+  uiHost?: A2UISurfaceHost;
+  telemetry?: VocabTelemetry;
 }
 
 function formatCardContext(snap: GameSnapshot): string {
@@ -129,6 +174,15 @@ function formatCardContext(snap: GameSnapshot): string {
     .join('\n');
 }
 
+function formatBriefWordDirective(
+  word: string,
+  spellNewWords: boolean,
+): string {
+  return spellNewWords
+    ? `Say "${word}" and spell it aloud letter-by-letter. No greeting or filler.`
+    : `Say "${word}" aloud. No greeting or filler.`;
+}
+
 /**
  * Orchestrates an `@google/adk` (`LlmAgent` + `InMemoryRunner.runLive`) bidirectional
  * voice tutoring session connected directly from the browser using the user's API key.
@@ -137,6 +191,8 @@ export class VocabLiveTutor {
   private readonly game: GameController;
   private readonly callbacks: TutorCallbacks;
   private readonly deps: TutorDependencies;
+  private readonly memory: TutorMemoryStore;
+  private readonly telemetry: VocabTelemetry;
 
   private status: TutorStatus = 'idle';
   private queue: LiveRequestQueue | null = null;
@@ -144,9 +200,14 @@ export class VocabLiveTutor {
   private abortController: AbortController | null = null;
   private unsubscribeCard: (() => void) | null = null;
   private lastNotifiedCardKey = '';
+  private activeToolDepth = 0;
   private resumptionHandle: string | undefined;
   private transcript: TranscriptEntry[] = [];
   private seq = 0;
+  private activeModel = DEFAULT_LIVE_MODEL;
+  private sessionSpan: ActiveSpanHandle | null = null;
+  private llmTurnSpan: ActiveSpanHandle | null = null;
+  private llmTurnOutputChunks: string[] = [];
 
   constructor(
     game: GameController,
@@ -156,6 +217,8 @@ export class VocabLiveTutor {
     this.game = game;
     this.callbacks = callbacks;
     this.deps = deps;
+    this.memory = deps.memory ?? new TutorMemoryStore();
+    this.telemetry = deps.telemetry ?? appTelemetry;
   }
 
   get currentStatus(): TutorStatus {
@@ -210,6 +273,38 @@ export class VocabLiveTutor {
     this.callbacks.onTranscriptUpdate(this.transcript);
   }
 
+  private beginLlmTurn(inputPreview?: string): void {
+    if (this.llmTurnSpan) return;
+    const parent = this.sessionSpan
+      ? {traceId: this.sessionSpan.traceId, spanId: this.sessionSpan.spanId}
+      : undefined;
+    this.llmTurnOutputChunks = [];
+    this.llmTurnSpan = this.telemetry.startSpan(
+      `call_llm ${this.activeModel}`,
+      {
+        'gen_ai.operation.name': 'call_llm',
+        'gen_ai.system': 'gemini',
+        'gen_ai.provider.name': 'google',
+        'gen_ai.request.model': this.activeModel,
+        ...(inputPreview ? {'gen_ai.input.messages': inputPreview} : {}),
+      },
+      {parent, kind: 3},
+    );
+  }
+
+  private finishLlmTurn(ok = true, message?: string): void {
+    if (!this.llmTurnSpan) return;
+    if (this.llmTurnOutputChunks.length > 0) {
+      this.llmTurnSpan.setAttribute(
+        'gen_ai.output.messages',
+        this.llmTurnOutputChunks.join(' ').trim(),
+      );
+    }
+    this.llmTurnSpan.end({ok, message});
+    this.llmTurnSpan = null;
+    this.llmTurnOutputChunks = [];
+  }
+
   async start(config: TutorStartConfig): Promise<void> {
     const apiKey = config.apiKey.trim();
     if (!apiKey) {
@@ -226,17 +321,68 @@ export class VocabLiveTutor {
       : 'Puck';
 
     this.stop();
+    this.activeModel = model;
     this.setStatus('connecting');
 
-    const tools = createVocabTools(this.game, (label) =>
-      this.pushEntry('tool', label, true),
+    const sessionId = `vocab_live_${Date.now()}`;
+    this.telemetry.setConversationId(sessionId);
+    const initialSnap = this.game.getSnapshot();
+    const memorySnap = this.memory.getSnapshot();
+    const instruction = buildSystemInstruction(memorySnap);
+
+    this.sessionSpan = this.telemetry.startSpan(
+      'invoke_agent polly_vocab_tutor',
+      {
+        'gen_ai.operation.name': 'invoke_agent',
+        'gen_ai.conversation.id': sessionId,
+        'gen_ai.session.id': sessionId,
+        'gen_ai.agent.name': 'polly_vocab_tutor',
+        'gen_ai.request.model': model,
+        'gen_ai.system': 'gemini',
+        'gen_ai.provider.name': 'google',
+        'app.voice.name': voiceName,
+        'app.quiz.mode': initialSnap.mode,
+        'app.quiz.tier': initialSnap.tier,
+        'app.quiz.group': initialSnap.group,
+      },
     );
+    this.telemetry.log(
+      'INFO',
+      'agent.session.start',
+      'Starting live voice session',
+      {
+        'gen_ai.request.model': model,
+        'app.voice.name': voiceName,
+        'app.memory.notes_count': memorySnap.notes.length,
+        'app.memory.goals_count': memorySnap.goals.length,
+      },
+    );
+
+    const tools = createVocabTools(
+      this.game,
+      (label) => this.pushEntry('tool', label, true),
+      {
+        memory: this.memory,
+        uiHost: this.deps.uiHost,
+        telemetry: this.telemetry,
+        onToolWrap: (_name, _args, fn) => {
+          this.activeToolDepth += 1;
+          try {
+            return fn();
+          } finally {
+            this.activeToolDepth -= 1;
+            this.lastNotifiedCardKey = this.cardKey(this.game.getSnapshot());
+          }
+        },
+      },
+    );
+
     const runner: LiveRunnerLike = this.deps.createRunner
       ? this.deps.createRunner({
           apiKey,
           model,
           tools,
-          instruction: SYSTEM_INSTRUCTION,
+          instruction,
         })
       : new InMemoryRunner({
           appName: 'vocab_sketchbook_250',
@@ -245,7 +391,7 @@ export class VocabLiveTutor {
             description:
               'Interactive voice vocabulary tutor that controls Vocab Sketchbook.',
             model: new Gemini({model, apiKey, vertexai: false}),
-            instruction: SYSTEM_INSTRUCTION,
+            instruction,
             tools,
           }),
         });
@@ -283,38 +429,46 @@ export class VocabLiveTutor {
         await audio.startMicrophone();
       } catch (err) {
         if (!isCurrent()) {
-          // Stopped or superseded while the mic prompt was open: the failure belongs to a dead
-          // session, so release its audio and leave the current tutor state untouched.
           audio.stop();
           return;
         }
-        this.stop();
         const msg = err instanceof Error ? err.message : String(err);
+        this.telemetry.log('ERROR', 'agent.microphone.error', msg);
+        this.stop();
         this.setStatus('error', msg);
         throw err;
       }
       if (!isCurrent()) {
-        // stop() or a newer start() ran while awaiting the microphone. Release this session's
-        // audio (and any stream it acquired late) without touching status, queue or subscriptions.
         audio.stop();
         return;
       }
     }
 
-    // Ensure the player is on the AI mode or any playable view and sync card changes.
+    // Sync manual player card changes (tool-triggered changes are suppressed via activeToolDepth
+    // so the Live model never receives both a FunctionResponse and a duplicate user turn).
     this.lastNotifiedCardKey = this.cardKey(this.game.getSnapshot());
     this.unsubscribeCard = this.game.onCardChange((snap) => {
       const key = this.cardKey(snap);
       if (key === this.lastNotifiedCardKey) return;
       this.lastNotifiedCardKey = key;
+      if (this.activeToolDepth > 0) return;
       if (snap.mode !== 'bank' && snap.currentWord) {
+        const spell = this.memory.getSnapshot().preferences.spellNewWords;
+        this.telemetry.log(
+          'INFO',
+          'agent.card.manual_switch',
+          `Player switched to "${snap.currentWord.word}"`,
+          {
+            'app.word': snap.currentWord.word,
+            'app.word_id': snap.currentWord.id,
+          },
+        );
         this.sendText(
-          `${formatCardContext(snap)}\nThe player switched to this card. Briefly ask what "${snap.currentWord.word}" means.`,
+          `${formatCardContext(snap)}\n${formatBriefWordDirective(snap.currentWord.word, spell)}`,
         );
       }
     });
 
-    const sessionId = `vocab_live_${Date.now()}`;
     const runConfig: RunConfig = {
       responseModalities: [Modality.AUDIO],
       speechConfig: {
@@ -332,13 +486,14 @@ export class VocabLiveTutor {
     this.setStatus(audio.isMuted ? 'muted' : 'listening');
     this.pushEntry('system', 'Polly is connected. Speak or type below!', true);
 
-    // Kick off the tutor with the current card context.
-    const initialSnap = this.game.getSnapshot();
-    const initialWord = initialSnap.currentWord?.word;
+    // Kick off the tutor with the current word (brief, no filler).
+    const startSnap = this.game.getSnapshot();
+    const initialWord = startSnap.currentWord?.word;
+    const spell = this.memory.getSnapshot().preferences.spellNewWords;
     this.sendText(
       initialWord
-        ? `${formatCardContext(initialSnap)}\nGreet the player briefly and ask them what "${initialWord}" means.`
-        : `${formatCardContext(initialSnap)}\nGreet the player briefly and ask how they'd like to practice.`,
+        ? `${formatCardContext(startSnap)}\n${formatBriefWordDirective(initialWord, spell)}`
+        : `${formatCardContext(startSnap)}\nNo active card. Ask briefly what group or level to start.`,
     );
 
     void this.consumeEvents(
@@ -351,7 +506,7 @@ export class VocabLiveTutor {
   }
 
   private cardKey(snap: GameSnapshot): string {
-    return `${snap.mode}:${snap.tier}:${snap.group}:${snap.currentWord?.id ?? 'none'}`;
+    return `${snap.currentWord?.id ?? 'none'}:${snap.setComplete}:${snap.tierAllKnown}`;
   }
 
   private sendAudioChunk(base64Pcm16k: string): void {
@@ -371,6 +526,7 @@ export class VocabLiveTutor {
     const clean = text.trim();
     if (!clean || !this.queue) return;
     try {
+      this.beginLlmTurn(clean);
       this.queue.sendContent({
         role: 'user',
         parts: [{text: clean}],
@@ -384,6 +540,9 @@ export class VocabLiveTutor {
     const clean = text.trim();
     if (!clean) return;
     this.audio?.preparePlayback?.(24000);
+    this.telemetry.log('INFO', 'agent.user.message', clean, {
+      'app.input.modality': 'text',
+    });
     this.pushEntry('user', clean, true);
     this.sendText(clean);
   }
@@ -392,6 +551,14 @@ export class VocabLiveTutor {
     if (!this.audio || !this.isActive) return false;
     const next = !this.audio.isMuted;
     this.audio.setMuted(next);
+    this.telemetry.log(
+      'INFO',
+      'agent.microphone.mute_toggled',
+      next ? 'Muted' : 'Unmuted',
+      {
+        'app.microphone.muted': next,
+      },
+    );
     if (this.status !== 'speaking') {
       this.setStatus(next ? 'muted' : 'listening');
     }
@@ -422,8 +589,9 @@ export class VocabLiveTutor {
         });
 
         for await (const event of stream) {
-          if (signal.aborted || this.abortController !== abortController)
+          if (signal.aborted || this.abortController !== abortController) {
             return;
+          }
           this.handleEvent(event);
         }
       } catch (err) {
@@ -442,6 +610,12 @@ export class VocabLiveTutor {
         Boolean(this.resumptionHandle) && resumeAttempts < MAX_OUTER_RESUMES;
       if (canResume) {
         resumeAttempts += 1;
+        this.telemetry.log(
+          'WARN',
+          'agent.session.resume',
+          `Reconnecting live session (attempt ${resumeAttempts})`,
+          {'app.resume.attempt': resumeAttempts},
+        );
         this.pushEntry('system', 'Reconnecting...', true);
         this.setStatus('connecting', 'Reconnecting...');
         try {
@@ -464,12 +638,14 @@ export class VocabLiveTutor {
           streamError instanceof Error
             ? streamError.message
             : String(streamError);
+        this.telemetry.log('ERROR', 'agent.session.error', msg);
         this.pushEntry('system', `Connection error: ${msg}`, true);
-        this.cleanupRuntime();
+        this.cleanupRuntime(false, msg);
         this.setStatus('error', msg);
       } else {
+        this.telemetry.log('INFO', 'agent.session.ended', 'Session ended.');
         this.pushEntry('system', 'Session ended.', true);
-        this.cleanupRuntime();
+        this.cleanupRuntime(true);
         this.setStatus('idle');
       }
       return;
@@ -483,26 +659,60 @@ export class VocabLiveTutor {
 
     if (event.interrupted) {
       this.audio?.interruptPlayback();
+      this.telemetry.log(
+        'INFO',
+        'agent.turn.interrupted',
+        'Model speech interrupted by user',
+      );
+      this.finishLlmTurn(true, 'interrupted');
     }
 
     if (event.errorMessage) {
+      this.telemetry.log('ERROR', 'agent.model.error', event.errorMessage);
       this.pushEntry('system', `Model error: ${event.errorMessage}`, true);
     }
 
     if (event.inputTranscription?.text) {
-      this.pushEntry(
-        'user',
-        event.inputTranscription.text,
-        Boolean(event.inputTranscription.finished || !event.partial),
+      const finished = Boolean(
+        event.inputTranscription.finished || !event.partial,
       );
+      this.pushEntry('user', event.inputTranscription.text, finished);
+      if (finished) {
+        this.telemetry.log(
+          'INFO',
+          'agent.user.transcript',
+          event.inputTranscription.text,
+          {
+            'app.input.modality': 'audio',
+          },
+        );
+        this.beginLlmTurn(event.inputTranscription.text);
+      }
     }
 
     if (event.outputTranscription?.text) {
-      this.pushEntry(
-        'tutor',
-        event.outputTranscription.text,
-        Boolean(event.outputTranscription.finished || !event.partial),
+      this.beginLlmTurn();
+      const finished = Boolean(
+        event.outputTranscription.finished || !event.partial,
       );
+      this.pushEntry('tutor', event.outputTranscription.text, finished);
+      if (finished) {
+        this.llmTurnOutputChunks.push(event.outputTranscription.text);
+        this.telemetry.log(
+          'INFO',
+          'agent.tutor.transcript',
+          event.outputTranscription.text,
+        );
+      }
+    }
+
+    if (event.usageMetadata && this.llmTurnSpan) {
+      const u = event.usageMetadata;
+      this.llmTurnSpan.setAttributes({
+        'gen_ai.usage.input_tokens': u.promptTokenCount,
+        'gen_ai.usage.output_tokens': u.candidatesTokenCount,
+        'gen_ai.usage.total_tokens': u.totalTokenCount,
+      });
     }
 
     if (event.content?.parts) {
@@ -511,6 +721,7 @@ export class VocabLiveTutor {
           part.inlineData?.data &&
           part.inlineData.mimeType?.startsWith('audio/pcm')
         ) {
+          this.beginLlmTurn();
           this.audio?.playPcmChunk(
             part.inlineData.data,
             part.inlineData.mimeType,
@@ -520,13 +731,27 @@ export class VocabLiveTutor {
           !part.thought &&
           !event.outputTranscription?.text
         ) {
-          this.pushEntry('tutor', part.text, !event.partial);
+          this.beginLlmTurn();
+          const finished = !event.partial;
+          this.pushEntry('tutor', part.text, finished);
+          if (finished) {
+            this.llmTurnOutputChunks.push(part.text);
+          }
         }
       }
     }
+
+    if (event.turnComplete) {
+      this.finishLlmTurn(true);
+    }
   }
 
-  private cleanupRuntime(): void {
+  private cleanupRuntime(ok = true, message?: string): void {
+    this.finishLlmTurn(ok, message);
+    if (this.sessionSpan) {
+      this.sessionSpan.end({ok, message});
+      this.sessionSpan = null;
+    }
     this.unsubscribeCard?.();
     this.unsubscribeCard = null;
     try {
@@ -541,8 +766,17 @@ export class VocabLiveTutor {
   }
 
   stop(): void {
+    const wasActive =
+      this.abortController !== null || this.sessionSpan !== null;
     this.abortController?.abort();
-    this.cleanupRuntime();
+    this.cleanupRuntime(true);
+    if (wasActive) {
+      this.telemetry.log(
+        'INFO',
+        'agent.session.stop',
+        'Live voice session stopped',
+      );
+    }
     this.resumptionHandle = undefined;
     if (this.status !== 'idle') {
       this.setStatus('idle');

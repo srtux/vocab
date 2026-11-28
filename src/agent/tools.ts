@@ -1,23 +1,87 @@
 import {FunctionTool} from '@google/adk';
 import {z} from 'zod';
+import type {A2UISurfaceHost, StudySurfaceKind} from '../a2ui_slot.ts';
+import {appTelemetry, type VocabTelemetry} from '../telemetry/otel.ts';
 import type {
   BankStatusFilter,
   GameController,
   QuizMode,
   TierFilterId,
 } from '../types.ts';
+import type {
+  TutorMemoryStore,
+  TutorPacing,
+  TutorVerbosity,
+  UiAccentPreset,
+  UiCardScale,
+} from './memory.ts';
 
+/** Callback invoked when a tool runs so the transcript can show a pill. */
 export type ToolActivityCallback = (label: string) => void;
+
+/** Optional runtime services injected into ADK FunctionTools. */
+export interface ToolRuntimeContext {
+  memory?: TutorMemoryStore;
+  uiHost?: A2UISurfaceHost;
+  telemetry?: VocabTelemetry;
+  onToolWrap?: <T>(
+    name: string,
+    args: Record<string, unknown>,
+    fn: () => T,
+  ) => T;
+}
+
+let toolCallSeq = 0;
 
 /**
  * Builds the ADK `FunctionTool` suite that lets the live voice agent inspect quiz
- * state, grade spoken definitions, show hints, and control every game UI feature.
+ * state, grade spoken definitions, show hints, remember learner preferences,
+ * dynamically adapt the UI, and control every game feature.
  */
 export function createVocabTools(
   game: GameController,
   onToolActivity?: ToolActivityCallback,
+  runtime: ToolRuntimeContext = {},
 ): FunctionTool[] {
   const report = (label: string) => onToolActivity?.(label);
+  const tel = runtime.telemetry ?? appTelemetry;
+
+  function runTracked<T>(
+    name: string,
+    args: Record<string, unknown>,
+    fn: () => T,
+  ): T {
+    const callId = `call_${++toolCallSeq}`;
+    const exec = (): T =>
+      tel.withSpan(
+        `execute_tool ${name}`,
+        {
+          'gen_ai.operation.name': 'execute_tool',
+          'gen_ai.tool.name': name,
+          'gen_ai.tool.type': 'function',
+          'gen_ai.tool.call.id': callId,
+          'gen_ai.tool.call.arguments': JSON.stringify(args),
+        },
+        (span) => {
+          const result = fn();
+          try {
+            span.setAttribute(
+              'gen_ai.tool.call.result',
+              JSON.stringify(result),
+            );
+          } catch {
+            // Ignore non-serializable tool returns.
+          }
+          tel.log('INFO', 'agent.tool.executed', `Executed tool ${name}`, {
+            'gen_ai.tool.name': name,
+            'gen_ai.tool.call.id': callId,
+          });
+          return result;
+        },
+      );
+
+    return runtime.onToolWrap ? runtime.onToolWrap(name, args, exec) : exec();
+  }
 
   return [
     new FunctionTool({
@@ -25,7 +89,7 @@ export function createVocabTools(
       description:
         'Returns the current vocabulary card (word, part of speech, definition, example, word group, sketch caption), active mode, tier filter, word group filter, revealed choices (if any), score, streak, high score, theme, and sound state.',
       parameters: z.object({}),
-      execute: () => game.getSnapshot(),
+      execute: () => runTracked('get_game_state', {}, () => game.getSnapshot()),
     }),
 
     new FunctionTool({
@@ -40,29 +104,32 @@ export function createVocabTools(
           ),
         feedback: z
           .string()
-          .describe(
-            'Short, encouraging 1-sentence feedback displayed on the card.',
-          ),
+          .describe('Short, crisp 1-sentence feedback displayed on the card.'),
         spoken_summary: z
           .string()
           .optional()
           .describe('Optional brief paraphrase of what the player answered.'),
       }),
-      execute: ({correct, feedback, spoken_summary}) => {
-        const res = game.gradeSpokenAnswer(
-          correct,
-          feedback,
-          spoken_summary || '',
-        );
-        if (res.ok) {
-          report(
-            correct
-              ? `✓ Graded "${res.word}" correct (+${res.pointsAwarded} pts)`
-              : `✗ Graded "${res.word}" needs review`,
+      execute: (args) =>
+        runTracked('grade_spoken_answer', args, () => {
+          const {correct, feedback, spoken_summary} = args;
+          const res = game.gradeSpokenAnswer(
+            correct,
+            feedback,
+            spoken_summary || '',
           );
-        }
-        return res;
-      },
+          if (res.ok) {
+            if (!correct && res.word) {
+              runtime.memory?.recordMistake(res.word);
+            }
+            report(
+              correct
+                ? `✓ Graded "${res.word}" correct (+${res.pointsAwarded} pts)`
+                : `✗ Graded "${res.word}" needs review`,
+            );
+          }
+          return res;
+        }),
     }),
 
     new FunctionTool({
@@ -76,10 +143,11 @@ export function createVocabTools(
             'A short clue (e.g. context, synonym nudge, or sketch clue) that does not give away the exact definition.',
           ),
       }),
-      execute: ({hint}) => {
-        report('Hint shown');
-        return game.showHint(hint);
-      },
+      execute: (args) =>
+        runTracked('show_hint', args, () => {
+          report('Hint shown');
+          return game.showHint(args.hint);
+        }),
     }),
 
     new FunctionTool({
@@ -87,10 +155,11 @@ export function createVocabTools(
       description:
         'Reveals the 4 multiple-choice options (or the text box in Type Word mode) on the current card.',
       parameters: z.object({}),
-      execute: () => {
-        report('Revealed choices');
-        return game.revealChoices();
-      },
+      execute: () =>
+        runTracked('reveal_choices', {}, () => {
+          report('Revealed choices');
+          return game.revealChoices();
+        }),
     }),
 
     new FunctionTool({
@@ -107,10 +176,11 @@ export function createVocabTools(
             'The 1-based option number (1, 2, 3, or 4) the player chose.',
           ),
       }),
-      execute: ({option_number}) => {
-        report(`Picked choice #${option_number}`);
-        return game.chooseOption(option_number - 1);
-      },
+      execute: (args) =>
+        runTracked('choose_option', args, () => {
+          report(`Picked choice #${args.option_number}`);
+          return game.chooseOption(args.option_number - 1);
+        }),
     }),
 
     new FunctionTool({
@@ -118,15 +188,17 @@ export function createVocabTools(
       description:
         'Advances to the next word in the deck and returns the new card snapshot.',
       parameters: z.object({}),
-      execute: () => {
-        const snap = game.stepCard(1);
-        report(
-          snap.currentWord
-            ? `→ Next: ${snap.currentWord.word}`
-            : 'Set complete',
-        );
-        return snap;
-      },
+      execute: () =>
+        runTracked('next_card', {}, () => {
+          runtime.uiHost?.clear();
+          const snap = game.stepCard(1);
+          report(
+            snap.currentWord
+              ? `→ Next: ${snap.currentWord.word}`
+              : 'Set complete',
+          );
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -134,11 +206,13 @@ export function createVocabTools(
       description:
         'Goes back to the previous word in the deck and returns its snapshot.',
       parameters: z.object({}),
-      execute: () => {
-        const snap = game.stepCard(-1);
-        report(`← Prev: ${snap.currentWord?.word ?? ''}`);
-        return snap;
-      },
+      execute: () =>
+        runTracked('prev_card', {}, () => {
+          runtime.uiHost?.clear();
+          const snap = game.stepCard(-1);
+          report(`← Prev: ${snap.currentWord?.word ?? ''}`);
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -146,11 +220,13 @@ export function createVocabTools(
       description:
         'Shuffles the current tier and group deck and jumps to the new first card.',
       parameters: z.object({}),
-      execute: () => {
-        const snap = game.buildDeck(game.state.tier, game.state.group);
-        report('Shuffled deck');
-        return snap;
-      },
+      execute: () =>
+        runTracked('shuffle_deck', {}, () => {
+          runtime.uiHost?.clear();
+          const snap = game.buildDeck(game.state.tier, game.state.group);
+          report('Shuffled deck');
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -158,10 +234,11 @@ export function createVocabTools(
       description:
         "Redraws the current word's hand-drawn Canvas sketch with a fresh pen-stroke variation.",
       parameters: z.object({}),
-      execute: () => {
-        report('Re-sketched drawing');
-        return game.resketch();
-      },
+      execute: () =>
+        runTracked('resketch_drawing', {}, () => {
+          report('Re-sketched drawing');
+          return game.resketch();
+        }),
     }),
 
     new FunctionTool({
@@ -176,15 +253,16 @@ export function createVocabTools(
             'Explicit true to save or false to unsave; omit to toggle.',
           ),
       }),
-      execute: ({bookmarked}) => {
-        const snap = game.toggleBookmark(bookmarked);
-        report(
-          snap.currentWord?.bookmarked
-            ? '★ Saved for review'
-            : '☆ Removed from review',
-        );
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('toggle_bookmark', args, () => {
+          const snap = game.toggleBookmark(args.bookmarked);
+          report(
+            snap.currentWord?.bookmarked
+              ? '★ Saved for review'
+              : '☆ Removed from review',
+          );
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -199,19 +277,20 @@ export function createVocabTools(
             'True (default) to mark known and remove from review; false to unmark.',
           ),
       }),
-      execute: ({known}) => {
-        const before = game.getSnapshot();
-        // Between sets there is no active word, so there is nothing to mark or report.
-        if (!before.currentWord) return before;
-        const mark = known ?? true;
-        const snap = game.markCurrentKnown(mark);
-        report(
-          mark
-            ? `✓ Marked "${before.currentWord.word}" known`
-            : `Unmarked "${before.currentWord.word}"`,
-        );
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('mark_known', args, () => {
+          const before = game.getSnapshot();
+          if (!before.currentWord) return before;
+          const mark = args.known ?? true;
+          runtime.uiHost?.clear();
+          const snap = game.markCurrentKnown(mark);
+          report(
+            mark
+              ? `✓ Marked "${before.currentWord.word}" known`
+              : `Unmarked "${before.currentWord.word}"`,
+          );
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -223,11 +302,12 @@ export function createVocabTools(
           .enum(['ai', 'word2def', 'blank', 'type', 'bank'])
           .describe('Target quiz mode.'),
       }),
-      execute: ({mode}) => {
-        const snap = game.setMode(mode as QuizMode);
-        report(`Mode → ${mode}`);
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('set_mode', args, () => {
+          const snap = game.setMode(args.mode as QuizMode);
+          report(`Mode → ${args.mode}`);
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -239,11 +319,13 @@ export function createVocabTools(
           .enum(['all', '1', '2', '3', 'review'])
           .describe('Target tier filter.'),
       }),
-      execute: ({tier}) => {
-        const snap = game.buildDeck(tier as TierFilterId);
-        report(`Tier → ${tier}`);
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('set_tier', args, () => {
+          runtime.uiHost?.clear();
+          const snap = game.buildDeck(args.tier as TierFilterId);
+          report(`Tier → ${args.tier}`);
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -255,11 +337,13 @@ export function createVocabTools(
           .string()
           .describe("Target word group ID or name, or 'all' for all groups."),
       }),
-      execute: ({group}) => {
-        const snap = game.setGroup(group);
-        report(`Group → ${snap.groupName}`);
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('set_group', args, () => {
+          runtime.uiHost?.clear();
+          const snap = game.setGroup(args.group);
+          report(`Group → ${snap.groupName}`);
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -270,11 +354,12 @@ export function createVocabTools(
           .boolean()
           .describe('True for dark theme, false for light theme.'),
       }),
-      execute: ({dark}) => {
-        const snap = game.setTheme(dark);
-        report(dark ? 'Theme → Dark' : 'Theme → Light');
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('set_theme', args, () => {
+          const snap = game.setTheme(args.dark);
+          report(args.dark ? 'Theme → Dark' : 'Theme → Light');
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -285,11 +370,12 @@ export function createVocabTools(
           .boolean()
           .describe('True to enable sound effects, false to mute.'),
       }),
-      execute: ({enabled}) => {
-        const snap = game.setSound(enabled);
-        report(enabled ? 'SFX → On' : 'SFX → Muted');
-        return snap;
-      },
+      execute: (args) =>
+        runTracked('set_sound', args, () => {
+          const snap = game.setSound(args.enabled);
+          report(args.enabled ? 'SFX → On' : 'SFX → Muted');
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -297,11 +383,13 @@ export function createVocabTools(
       description:
         "Resets the current run's score and streak to 0 (keeping High Score and word mastery) and shuffles a fresh deck.",
       parameters: z.object({}),
-      execute: () => {
-        const snap = game.startNewRun();
-        report('Started new run');
-        return snap;
-      },
+      execute: () =>
+        runTracked('start_new_run', {}, () => {
+          runtime.uiHost?.clear();
+          const snap = game.startNewRun();
+          report('Started new run');
+          return snap;
+        }),
     }),
 
     new FunctionTool({
@@ -332,17 +420,253 @@ export function createVocabTools(
             'True to hide meanings until clicked; false to show all meanings.',
           ),
       }),
-      execute: ({query, tier, group, status, hide_meanings}) => {
-        const res = game.filterBank({
-          query,
-          tier,
-          group,
-          status: status as BankStatusFilter | undefined,
-          hideMeanings: hide_meanings,
-        });
-        report(`Bank filter (${res.shownCount}/${res.totalCount})`);
-        return res;
-      },
+      execute: (args) =>
+        runTracked('filter_word_bank', args, () => {
+          const res = game.filterBank({
+            query: args.query,
+            tier: args.tier,
+            group: args.group,
+            status: args.status as BankStatusFilter | undefined,
+            hideMeanings: args.hide_meanings,
+          });
+          report(`Bank filter (${res.shownCount}/${res.totalCount})`);
+          return res;
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'save_memory',
+      description:
+        'Persists learner preferences (verbosity, spelling new words, auto-advance, pacing, language), study goals, or personal learning notes across sessions.',
+      parameters: z.object({
+        verbosity: z
+          .enum(['ultra-brief', 'concise', 'detailed'])
+          .optional()
+          .describe('How brief or detailed spoken turns should be.'),
+        spell_new_words: z
+          .boolean()
+          .optional()
+          .describe('Whether to spell each new word aloud when presenting it.'),
+        auto_advance: z
+          .boolean()
+          .optional()
+          .describe(
+            'Whether to automatically advance to the next card after grading.',
+          ),
+        pacing: z
+          .enum(['fast', 'normal', 'relaxed'])
+          .optional()
+          .describe('Preferred drilling speed.'),
+        language: z
+          .string()
+          .optional()
+          .describe('Preferred language code (e.g. "en").'),
+        goal: z
+          .string()
+          .optional()
+          .describe('A study goal to remember (e.g. "1600 SAT by May").'),
+        note: z
+          .string()
+          .optional()
+          .describe(
+            'A note about the learner (e.g. "Prefers Latin roots", "Confuses affect/effect").',
+          ),
+        tag: z
+          .string()
+          .optional()
+          .describe('Optional short category tag for the note.'),
+      }),
+      execute: (args) =>
+        runTracked('save_memory', args, () => {
+          if (!runtime.memory) {
+            return {ok: false, reason: 'Memory store unavailable.'};
+          }
+          runtime.memory.updatePreferences({
+            verbosity: args.verbosity as TutorVerbosity | undefined,
+            spellNewWords: args.spell_new_words,
+            autoAdvance: args.auto_advance,
+            pacing: args.pacing as TutorPacing | undefined,
+            language: args.language,
+          });
+          if (args.goal) runtime.memory.addGoal(args.goal);
+          if (args.note) runtime.memory.addNote(args.note, args.tag);
+          report('Saved to memory');
+          return {ok: true, memory: runtime.memory.getSnapshot()};
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'recall_memory',
+      description:
+        'Reads the learner memory profile: saved preferences, goals, personal notes, recent tricky words, and active UI adaptations.',
+      parameters: z.object({}),
+      execute: () =>
+        runTracked('recall_memory', {}, () => {
+          if (!runtime.memory) {
+            return {ok: false, reason: 'Memory store unavailable.'};
+          }
+          return {ok: true, memory: runtime.memory.getSnapshot()};
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'forget_memory',
+      description:
+        'Deletes matching goals, notes, or mistake entries from learner memory, or clears all memory when clear_all=true.',
+      parameters: z.object({
+        query: z
+          .string()
+          .optional()
+          .describe('Substring matching the note/goal/word to remove.'),
+        clear_all: z
+          .boolean()
+          .optional()
+          .describe('Set true to reset all saved learner memory.'),
+      }),
+      execute: (args) =>
+        runTracked('forget_memory', args, () => {
+          if (!runtime.memory) {
+            return {ok: false, reason: 'Memory store unavailable.'};
+          }
+          const memory = runtime.memory.forget(
+            args.query,
+            Boolean(args.clear_all),
+          );
+          report(args.clear_all ? 'Cleared memory' : 'Updated memory');
+          return {ok: true, memory};
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'adapt_ui',
+      description:
+        'Dynamically adapts the app UI to match the learner request (text/card size, hiding sketches for harder recall, focus mode hiding distractions, color accent preset, or resetting layout). Persists across sessions.',
+      parameters: z.object({
+        card_scale: z
+          .enum(['compact', 'normal', 'large'])
+          .optional()
+          .describe('Card text and layout scale.'),
+        show_sketch: z
+          .boolean()
+          .optional()
+          .describe('Show or hide the hint illustration on quiz cards.'),
+        show_group_badge: z
+          .boolean()
+          .optional()
+          .describe('Show or hide the thematic word group pill on quiz cards.'),
+        focus_mode: z
+          .boolean()
+          .optional()
+          .describe(
+            'True to hide non-essential chrome for distraction-free drilling.',
+          ),
+        accent_preset: z
+          .enum(['default', 'calm', 'high-contrast', 'warm'])
+          .optional()
+          .describe('Color/contrast palette preset.'),
+        reset: z
+          .boolean()
+          .optional()
+          .describe('Set true to restore all UI adaptations to defaults.'),
+      }),
+      execute: (args) =>
+        runTracked('adapt_ui', args, () => {
+          const next = runtime.memory
+            ? runtime.memory.updateUiAdaptations({
+                cardScale: args.card_scale as UiCardScale | undefined,
+                showSketch: args.show_sketch,
+                showGroupBadge: args.show_group_badge,
+                focusMode: args.focus_mode,
+                accentPreset: args.accent_preset as UiAccentPreset | undefined,
+                reset: args.reset,
+              }).uiAdaptations
+            : {
+                cardScale: (args.card_scale ?? 'normal') as UiCardScale,
+                showSketch: args.show_sketch ?? true,
+                showGroupBadge: args.show_group_badge ?? true,
+                focusMode: args.focus_mode ?? false,
+                accentPreset: (args.accent_preset ??
+                  'default') as UiAccentPreset,
+              };
+          runtime.uiHost?.applyUiAdaptations(next);
+          tel.log(
+            'INFO',
+            'ui.adapted',
+            'Adapted UI experience per user request',
+            {
+              'app.ui.card_scale': next.cardScale,
+              'app.ui.show_sketch': next.showSketch,
+              'app.ui.focus_mode': next.focusMode,
+              'app.ui.accent_preset': next.accentPreset,
+            },
+          );
+          report(args.reset ? 'UI → Default' : 'Adapted UI');
+          return {ok: true, uiAdaptations: next};
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'render_study_card',
+      description:
+        'Renders a dynamic interactive study card right inside the quiz card (etymology roots, side-by-side word comparison, mnemonic hook, or personalized study plan), or clears it with clear=true.',
+      parameters: z.object({
+        clear: z
+          .boolean()
+          .optional()
+          .describe('Set true to dismiss/clear the active study card.'),
+        kind: z
+          .enum(['etymology', 'comparison', 'mnemonic', 'study_plan', 'custom'])
+          .optional()
+          .describe('Visual card layout type.'),
+        title: z
+          .string()
+          .optional()
+          .describe('Short card title (required unless clear=true).'),
+        subtitle: z.string().optional().describe('Optional concise subtitle.'),
+        items: z
+          .array(
+            z.object({
+              label: z.string().describe('Short item heading or root/word.'),
+              detail: z.string().describe('Concise explanation.'),
+            }),
+          )
+          .optional()
+          .describe('Structured breakdown rows or comparison columns.'),
+        chips: z
+          .array(z.string())
+          .optional()
+          .describe('Optional related-word or synonym/antonym chips.'),
+        tip: z
+          .string()
+          .optional()
+          .describe('Optional short takeaway note at the bottom.'),
+      }),
+      execute: (args) =>
+        runTracked('render_study_card', args, () => {
+          if (!runtime.uiHost) {
+            return {ok: false, reason: 'Dynamic UI surface host unavailable.'};
+          }
+          if (args.clear) {
+            runtime.uiHost.clear();
+            report('Cleared study card');
+            return {ok: true, cleared: true};
+          }
+          const title = (args.title ?? '').trim() || 'Study Aid';
+          const kind = (args.kind ?? 'custom') as StudySurfaceKind;
+          runtime.uiHost.mount({
+            surfaceId: `surface_${Date.now()}`,
+            payload: {
+              kind,
+              title,
+              subtitle: args.subtitle,
+              items: args.items,
+              chips: args.chips,
+              tip: args.tip,
+            },
+          });
+          report(`Card → ${title}`);
+          return {ok: true, title, kind};
+        }),
     }),
   ];
 }

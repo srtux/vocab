@@ -2,6 +2,7 @@ import {SoundEffects} from './audio.ts';
 import {requireEl} from './dom.ts';
 import {QuizEngine} from './quiz_engine.ts';
 import {loadPersistedState, savePersistedState} from './storage.ts';
+import {appTelemetry} from './telemetry/otel.ts';
 import type {
   BankFilterOptions,
   GameController,
@@ -100,11 +101,25 @@ export function createGameController(): GameController {
     groupId: string = engine.state.group,
     opts?: {includeKnown?: boolean},
   ): GameSnapshot {
-    const snap = engine.buildDeck(tierId, groupId, opts);
-    viewCard.renderTierBar();
-    viewCard.renderGroupBar();
-    viewCard.renderCard();
-    return snap;
+    return appTelemetry.withSpan(
+      'quiz.deck_build',
+      {
+        'app.quiz.tier': tierId,
+        'app.quiz.group': groupId,
+        'app.quiz.include_known': Boolean(opts?.includeKnown),
+      },
+      (span) => {
+        const snap = engine.buildDeck(tierId, groupId, opts);
+        span.setAttributes({
+          'app.deck.length': snap.deckLength,
+          'app.quiz.group_name': snap.groupName,
+        });
+        viewCard.renderTierBar();
+        viewCard.renderGroupBar();
+        viewCard.renderCard();
+        return snap;
+      },
+    );
   }
 
   function setGroup(groupId: string): GameSnapshot {
@@ -113,6 +128,11 @@ export function createGameController(): GameController {
 
   function setMode(mode: QuizMode): GameSnapshot {
     const snap = engine.setMode(mode);
+    appTelemetry.log('INFO', 'quiz.mode_change', `Switched mode to ${mode}`, {
+      'app.quiz.mode': mode,
+      'app.quiz.tier': snap.tier,
+      'app.quiz.group': snap.group,
+    });
     viewCard.updateModeChrome();
     if (mode === 'bank') {
       viewBank.render();
@@ -133,8 +153,23 @@ export function createGameController(): GameController {
   }
 
   function chooseOption(idx: number): GameSnapshot {
+    const beforeWord = engine.state.deck[engine.state.index]?.word;
     const {graded} = engine.chooseOption(idx);
-    if (graded) syncAfterGrade();
+    if (graded) {
+      appTelemetry.log(
+        'INFO',
+        'quiz.grade',
+        `Graded "${beforeWord ?? ''}" via choice #${idx + 1}`,
+        {
+          'app.word': beforeWord,
+          'app.grade.source': 'choice',
+          'app.grade.correct': engine.state.wasCorrect,
+          'app.grade.points': engine.state.lastPoints,
+          'app.streak': engine.state.streak,
+        },
+      );
+      syncAfterGrade();
+    }
     return engine.getSnapshot();
   }
 
@@ -144,7 +179,20 @@ export function createGameController(): GameController {
     typed = '',
     feedback = '',
   ): void {
+    const beforeWord = engine.state.deck[engine.state.index]?.word;
     if (engine.gradeAnswer(isCorrect, chosenIdx, typed, feedback)) {
+      appTelemetry.log(
+        'INFO',
+        'quiz.grade',
+        `Graded "${beforeWord ?? ''}" (${isCorrect ? 'correct' : 'wrong'})`,
+        {
+          'app.word': beforeWord,
+          'app.grade.source': typed ? 'typed' : 'give_up',
+          'app.grade.correct': isCorrect,
+          'app.grade.points': engine.state.lastPoints,
+          'app.streak': engine.state.streak,
+        },
+      );
       syncAfterGrade();
     }
   }
@@ -155,7 +203,21 @@ export function createGameController(): GameController {
     spokenSummary = '',
   ): GradeSpokenResult {
     const res = engine.gradeSpokenAnswer(correct, feedback, spokenSummary);
-    if (res.ok) syncAfterGrade();
+    if (res.ok) {
+      appTelemetry.log(
+        'INFO',
+        'quiz.grade',
+        `Graded spoken answer for "${res.word ?? ''}" (${correct ? 'correct' : 'wrong'})`,
+        {
+          'app.word': res.word,
+          'app.grade.source': 'voice',
+          'app.grade.correct': correct,
+          'app.grade.points': res.pointsAwarded,
+          'app.streak': res.streak,
+        },
+      );
+      syncAfterGrade();
+    }
     return res;
   }
 

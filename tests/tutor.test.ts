@@ -1,7 +1,13 @@
 import {describe, expect, it} from 'vitest';
+import {TutorMemoryStore} from '../src/agent/memory.ts';
 import {createVocabTools} from '../src/agent/tools.ts';
-import {DEFAULT_LIVE_MODEL, VocabLiveTutor} from '../src/agent/tutor.ts';
+import {
+  buildSystemInstruction,
+  DEFAULT_LIVE_MODEL,
+  VocabLiveTutor,
+} from '../src/agent/tutor.ts';
 import {QuizEngine} from '../src/quiz_engine.ts';
+import {VocabTelemetry} from '../src/telemetry/otel.ts';
 import type {
   BankFilterOptions,
   GameController,
@@ -60,13 +66,35 @@ function createHeadlessGame(): GameController {
 }
 
 describe('VocabLiveTutor and ADK FunctionTools', () => {
-  it('registers all 17 tools and mutates quiz state cleanly', async () => {
+  it('registers all 23 tools, emits OTel execute_tool spans, and mutates state/memory/UI cleanly', async () => {
     const game = createHeadlessGame();
     const toolLogs: string[] = [];
-    const tools = createVocabTools(game, (label) => toolLogs.push(label));
+    const memory = new TutorMemoryStore(null);
+    const telemetry = new VocabTelemetry({storage: null});
+    let lastMountedTitle = '';
+    let lastAppliedScale = '';
+    const uiHost = {
+      container: {} as HTMLElement,
+      mount(msg: {surfaceId: string; payload: unknown}) {
+        lastMountedTitle = String(
+          (msg.payload as {title?: string}).title ?? '',
+        );
+      },
+      applyUiAdaptations(a: {cardScale: string}) {
+        lastAppliedScale = a.cardScale;
+      },
+      clear() {
+        lastMountedTitle = '';
+      },
+    };
+    const tools = createVocabTools(game, (label) => toolLogs.push(label), {
+      memory,
+      uiHost,
+      telemetry,
+    });
     const byName = new Map(tools.map((t) => [t.name, t]));
 
-    expect(tools.length).toBe(18);
+    expect(tools.length).toBe(23);
 
     const runTool = (name: string, args: Record<string, unknown>) => {
       const tool = byName.get(name)!;
@@ -111,6 +139,135 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     };
     expect(idle.currentWord).toBeNull();
     expect(toolLogs.length).toBe(4);
+
+    // Dynamic memory, UI adaptation, and study card tools.
+    const memRes = (await runTool('save_memory', {
+      spell_new_words: false,
+      goal: '1600 SAT',
+      note: 'Prefers Latin roots',
+      tag: 'style',
+    })) as {ok: boolean};
+    expect(memRes.ok).toBe(true);
+    expect(memory.getSnapshot().preferences.spellNewWords).toBe(false);
+    expect(memory.getSnapshot().goals).toEqual(['1600 SAT']);
+
+    const uiRes = (await runTool('adapt_ui', {
+      card_scale: 'large',
+      show_sketch: false,
+      focus_mode: true,
+    })) as {
+      ok: boolean;
+      uiAdaptations: {cardScale: string; showSketch: boolean};
+    };
+    expect(uiRes.ok).toBe(true);
+    expect(lastAppliedScale).toBe('large');
+    expect(uiRes.uiAdaptations.showSketch).toBe(false);
+
+    const cardRes = (await runTool('render_study_card', {
+      kind: 'etymology',
+      title: 'Benevolent Roots',
+      items: [{label: 'bene-', detail: 'well / good'}],
+    })) as {ok: boolean; title: string};
+    expect(cardRes.ok).toBe(true);
+    expect(lastMountedTitle).toBe('Benevolent Roots');
+
+    // Every tool call produced an OTel execute_tool span.
+    const toolSpans = telemetry
+      .getSpans()
+      .filter((s) => s.attributes['gen_ai.operation.name'] === 'execute_tool');
+    expect(toolSpans.length).toBe(8);
+  });
+
+  it('suppresses duplicate prompt turns when tools advance cards, and keeps prompts brief', async () => {
+    const game = createHeadlessGame();
+    const memory = new TutorMemoryStore(null);
+    const telemetry = new VocabTelemetry({storage: null});
+    let capturedTools: ReturnType<typeof createVocabTools> = [];
+    let capturedInstruction = '';
+    const sentTexts: string[] = [];
+
+    const tutor = new VocabLiveTutor(
+      game,
+      {onStatus: () => {}, onTranscriptUpdate: () => {}},
+      {
+        memory,
+        telemetry,
+        createRunner: ({tools, instruction}) => {
+          capturedTools = tools;
+          capturedInstruction = instruction;
+          return {
+            async *runLive(params) {
+              const origSendContent = params.liveRequestQueue.sendContent.bind(
+                params.liveRequestQueue,
+              );
+              params.liveRequestQueue.sendContent = (content) => {
+                const txt = content.parts?.[0]?.text;
+                if (txt) sentTexts.push(txt);
+                return origSendContent(content);
+              };
+              await new Promise<void>((res) => {
+                params.abortSignal?.addEventListener('abort', () => res(), {
+                  once: true,
+                });
+              });
+            },
+          };
+        },
+        createAudio: () => ({
+          isMuted: false,
+          setMuted: () => {},
+          preparePlayback: () => {},
+          async startMicrophone() {},
+          playPcmChunk: () => {},
+          interruptPlayback: () => {},
+          stop: () => {},
+        }),
+      },
+    );
+
+    await tutor.start({apiKey: 'key-brief', enableMicrophone: false});
+    await Promise.resolve();
+
+    // System instruction enforces brief spelling and forbids filler.
+    expect(capturedInstruction).toContain('spell it letter-by-letter');
+    expect(capturedInstruction).toContain('NEVER say filler');
+    expect(buildSystemInstruction(memory.getSnapshot())).toContain(
+      '[Learner Memory]',
+    );
+
+    const countBeforeTool = sentTexts.length;
+    const nextTool = capturedTools.find((t) => t.name === 'next_card')!;
+    type ToolContext = Parameters<typeof nextTool.runAsync>[0]['toolContext'];
+    await nextTool.runAsync({
+      args: {},
+      toolContext: undefined as unknown as ToolContext,
+    });
+    // Tool-driven card change must NOT inject a duplicate synthetic user turn.
+    expect(sentTexts.length).toBe(countBeforeTool);
+
+    // Manual player card switch DOES send a single brief prompt (no "what does ... mean").
+    game.stepCard(1);
+    expect(sentTexts.length).toBe(countBeforeTool + 1);
+    expect(sentTexts[sentTexts.length - 1]).toContain('spell it aloud');
+    expect(sentTexts[sentTexts.length - 1].toLowerCase()).not.toContain(
+      'what does',
+    );
+    expect(sentTexts[sentTexts.length - 1].toLowerCase()).not.toContain(
+      'ready for the next',
+    );
+
+    tutor.stop();
+    const spans = telemetry.getSpans();
+    expect(
+      spans.some(
+        (s) => s.attributes['gen_ai.operation.name'] === 'invoke_agent',
+      ),
+    ).toBe(true);
+    expect(
+      spans.some(
+        (s) => s.attributes['gen_ai.operation.name'] === 'execute_tool',
+      ),
+    ).toBe(true);
   });
 
   it('ignores stale microphone resolution and failure when superseded or stopped', async () => {
