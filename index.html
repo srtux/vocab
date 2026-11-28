@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vocab Sketchbook — Hand-Drawn Vocabulary Quiz</title>
+</head>
+<body>
+  <canvas id="confetti-canvas" aria-hidden="true"></canvas>
+
+  <div class="app-shell">
+    <!-- Top bar: brand, game modes, score chip (opens stats) and settings menu -->
+    <header class="top-bar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M4 20l1.2-4.6L16.6 4a2 2 0 0 1 3 3L8.2 18.6 4 20z" /><path d="M14.6 6l3.4 3.4" /></svg>
+        </span>
+        <h1 class="app-title font-hand">Vocab Sketchbook</h1>
+      </div>
+
+      <nav class="mode-tabs" aria-label="Game modes">
+        <button id="nav-word2def" type="button" class="mode-tab font-hand">Sketch Quiz</button>
+        <button id="nav-blank" type="button" class="mode-tab font-hand">Fill Blank</button>
+        <button id="nav-type" type="button" class="mode-tab font-hand">Spell It</button>
+        <button id="nav-ai" type="button" class="mode-tab font-hand">Voice Tutor</button>
+        <button id="nav-bank" type="button" class="mode-tab font-hand">Word List</button>
+      </nav>
+
+      <div class="top-actions">
+        <span id="new-best-tag" class="hidden sketch-pill best-tag btn-amber font-hand animate-pop">New high score!</span>
+
+        <details id="stats-menu" class="menu">
+          <summary class="chip-btn font-hand" title="Score and progress">
+            <span>&#9733; <strong id="stat-score" class="tabular">0</strong></span>
+            <span class="chip-divider" aria-hidden="true"></span>
+            <span>Streak <strong id="stat-streak" class="tabular">0</strong></span>
+          </summary>
+          <div class="menu-panel stats-panel font-hand">
+            <div class="stat-row">
+              <span>High score</span>
+              <span id="pill-highscore" class="sketch-pill swatch-amber">&#9733; <strong id="stat-highscore" class="tabular">0</strong></span>
+            </div>
+            <div class="stat-row">
+              <span>Words mastered</span>
+              <span class="tabular"><strong id="stat-mastered">0</strong><span id="stat-total"></span></span>
+            </div>
+            <div class="progress-row">
+              <div class="progress-track"><div id="mastery-bar" class="progress-fill"></div></div>
+              <span id="stat-pct" class="text-counter tabular">0%</span>
+            </div>
+            <button id="btn-new-run" type="button" class="menu-item" title="Reset the score and streak for a fresh run">Start a new run</button>
+          </div>
+        </details>
+
+        <details id="settings-menu" class="menu">
+          <summary class="icon-btn" aria-label="Settings" title="Settings">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </summary>
+          <div class="menu-panel font-hand">
+            <button id="btn-sound" type="button" class="menu-item" data-menu-keep title="Toggle sound effects (M)">Sound: On</button>
+            <button id="btn-theme" type="button" class="menu-item" data-menu-keep title="Toggle light/dark theme (T)">Dark mode: Off</button>
+            <details class="disclosure">
+              <summary class="menu-item">Keyboard shortcuts</summary>
+              <ul class="shortcut-list">
+                <li><span class="kbd-chip">Space</span> show choices / next word</li>
+                <li><span class="kbd-chip">1</span>&ndash;<span class="kbd-chip">4</span> pick an answer</li>
+                <li><span class="kbd-chip">&larr;</span> <span class="kbd-chip">&rarr;</span> back / skip</li>
+                <li><span class="kbd-chip">K</span> mark word as known</li>
+                <li><span class="kbd-chip">B</span> save word for review</li>
+                <li><span class="kbd-chip">R</span> redraw sketch</li>
+                <li><span class="kbd-chip">S</span> shuffle deck</li>
+                <li><span class="kbd-chip">H</span> spelling hint</li>
+                <li><span class="kbd-chip">M</span> sound &middot; <span class="kbd-chip">T</span> theme</li>
+              </ul>
+            </details>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <div id="app-layout" class="app-layout">
+      <div class="main-col">
+        <!-- MAIN PLAY VIEW -->
+        <main id="view-play" class="stack-md">
+          <div class="play-toolbar">
+            <div class="row gap-xs play-filters">
+              <details id="tier-menu" class="menu">
+                <summary class="chip-btn font-hand" title="Choose difficulty level">
+                  Level: <strong id="tier-current">All words</strong>
+                </summary>
+                <div id="tier-bar" class="menu-panel menu-panel-left font-hand"></div>
+              </details>
+              <details id="group-menu" class="menu">
+                <summary class="chip-btn font-hand" title="Choose a thematic word group">
+                  Group: <strong id="group-current">All groups</strong>
+                </summary>
+                <div id="group-bar" class="menu-panel menu-panel-left menu-panel-scroll font-hand"></div>
+              </details>
+            </div>
+            <span id="card-counter" class="text-counter font-hand tabular"></span>
+          </div>
+
+          <article id="quiz-card" class="sketch-card stack-md">
+            <div class="tape-strip" aria-hidden="true"></div>
+
+            <div id="known-undo-bar" class="hidden undo-bar animate-pop" role="status" aria-live="polite">
+              <span id="known-undo-text" class="font-hand"></span>
+              <button id="btn-known-undo" type="button" class="link-btn font-hand">Undo</button>
+            </div>
+
+            <div id="card-active" class="stack-md">
+              <div class="card-meta">
+                <div class="row gap-xs">
+                  <span id="c-tier" class="sketch-pill font-hand"></span>
+                  <span id="c-group" class="sketch-pill font-hand card-group-pill"></span>
+                  <span id="c-pos" class="text-note font-hand"></span>
+                  <span id="c-retry" class="hidden sketch-pill swatch-coral font-hand">Try again</span>
+                  <span id="c-mastery" class="hidden sketch-pill swatch-mint font-hand">&#10003; Known</span>
+                </div>
+                <div class="row gap-xs">
+                  <button id="btn-known" type="button" class="ghost-btn font-hand" title="I already know this word — remove from review (K)">&#10003; Know it</button>
+                  <button id="btn-star" type="button" class="ghost-btn font-hand" title="Save for review (B)">&#9734; Save</button>
+                  <details id="card-menu" class="menu">
+                    <summary class="icon-btn" aria-label="More card actions" title="More">
+                      <svg class="icon icon-solid" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
+                    </summary>
+                    <div class="menu-panel font-hand">
+                      <button id="btn-resketch" type="button" class="menu-item" title="Redraw the pen strokes (R)">Redraw sketch</button>
+                      <button id="btn-shuffle" type="button" class="menu-item" title="Start a fresh shuffled set (S)">New shuffled set</button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+
+              <!-- Word / Prompt -->
+              <div class="text-center">
+                <p id="c-kicker" class="card-kicker font-hand"></p>
+                <div id="c-headline" class="card-headline font-hand"></div>
+                <p id="c-subprompt" class="hidden card-subprompt"></p>
+              </div>
+
+              <!-- Animated hand-drawn illustration -->
+              <div class="sketch-paper-frame">
+                <canvas id="play-canvas" class="play-canvas"></canvas>
+              </div>
+
+              <!-- Tutor hint note (populated by the AI tutor `show_hint` tool) -->
+              <div id="card-hint-banner" class="hidden hint-note animate-pop">
+                <strong class="font-hand">Hint: </strong><span id="card-hint-text"></span>
+              </div>
+
+              <!-- Future A2UI generative UI surface mount (@a2ui/lit) -->
+              <div id="a2ui-surface-root" class="hidden a2ui-slot" aria-label="Dynamic AI Tutor Surface"></div>
+
+              <!-- STAGE 1: think first, then reveal -->
+              <div id="stage-hidden" class="stage-reveal">
+                <button id="btn-reveal-choices" type="button" class="sketch-btn btn-amber btn-lg font-hand">
+                  <span id="btn-reveal-label">Show choices</span>
+                  <span class="kbd-chip">Space</span>
+                </button>
+                <p id="hidden-sub" class="text-note"></p>
+              </div>
+
+              <!-- STAGE 2: answer -->
+              <div id="stage-choose" class="hidden animate-pop stack-sm">
+                <div class="row-between">
+                  <span id="choose-label" class="choose-label font-hand"></span>
+                  <button id="btn-give-up" type="button" class="link-btn font-hand">I don't know</button>
+                </div>
+
+                <div id="choices-grid" class="stack-sm"></div>
+
+                <form id="type-form" class="hidden stack-sm">
+                  <div class="row">
+                    <input id="type-input" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"
+                      placeholder="Type the word..." class="input-field type-input font-hand" />
+                    <button id="btn-type-check" type="submit" class="sketch-btn btn-amber font-hand">Check</button>
+                    <button id="btn-type-hint" type="button" class="ghost-btn font-hand" title="Show the first letter (H)">Hint</button>
+                  </div>
+                  <p id="type-hint-text" class="hidden type-hint-text"></p>
+                </form>
+              </div>
+
+              <!-- STAGE 3: feedback -->
+              <div id="stage-graded" class="hidden animate-pop stack-sm">
+                <div id="graded-banner" class="result-box stack-sm">
+                  <div class="row gap-sm">
+                    <span id="graded-verdict" class="graded-verdict font-hand"></span>
+                    <span id="graded-points" class="sketch-pill font-hand"></span>
+                  </div>
+                  <p id="graded-picked" class="hidden graded-feedback"></p>
+                  <p id="graded-def" class="graded-def"></p>
+                  <p id="graded-example" class="graded-example"></p>
+                  <p id="graded-ai-feedback" class="hidden graded-feedback"></p>
+                  <p id="graded-caption" class="text-note"></p>
+                </div>
+
+                <div class="row-end">
+                  <button id="btn-next-card" type="button" class="sketch-btn btn-sky btn-lg font-hand">
+                    <span>Next word &rarr;</span>
+                    <span class="kbd-chip">Space</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="card-footer">
+                <button id="btn-prev-card" type="button" class="link-btn font-hand">&larr; Back</button>
+                <button id="btn-skip-card" type="button" class="link-btn font-hand">Skip &rarr;</button>
+              </div>
+            </div>
+
+            <div id="card-set-done" class="hidden set-done animate-pop stack-md">
+              <h2 id="set-done-title" class="set-done-title font-hand">Set complete!</h2>
+              <p id="set-done-sub" class="set-done-sub"></p>
+              <div class="set-done-actions">
+                <button id="btn-next-set" type="button" class="sketch-btn btn-amber btn-lg font-hand">Next set &rarr;</button>
+                <button id="btn-review-set" type="button" class="hidden sketch-btn font-hand">Practice review words</button>
+              </div>
+            </div>
+          </article>
+        </main>
+
+        <!-- WORD LIST VIEW -->
+        <section id="view-bank" class="hidden stack-md">
+          <div class="bank-filters">
+            <input id="bank-search" type="search" placeholder="Search words or meanings..." aria-label="Search words" class="input-field bank-search-input" />
+            <select id="bank-tier" class="input-field select-compact font-hand" aria-label="Level">
+              <option value="all">All levels</option>
+              <option value="1">Core</option>
+              <option value="2">Intermediate</option>
+              <option value="3">Advanced</option>
+            </select>
+            <select id="bank-group" class="input-field select-compact font-hand" aria-label="Word group">
+              <option value="all">All groups</option>
+            </select>
+            <select id="bank-status" class="input-field select-compact font-hand" aria-label="Progress">
+              <option value="all">All words</option>
+              <option value="unseen">Not seen yet</option>
+              <option value="mastered">Known / Mastered</option>
+              <option value="review">Needs review</option>
+              <option value="starred">Saved</option>
+            </select>
+          </div>
+
+          <div class="row-between text-xs">
+            <span id="bank-count" class="font-hand text-muted"></span>
+            <label class="row gap-xs check-label font-hand">
+              <input id="bank-hide" type="checkbox" checked />
+              Hide meanings
+            </label>
+          </div>
+
+          <details class="disclosure backup-box">
+            <summary class="font-hand">Backup &amp; reset progress</summary>
+            <div class="stack-sm backup-body">
+              <p class="text-note">Progress saves in this browser automatically. Copy a save code to move your high score to another device.</p>
+              <div class="row gap-sm">
+                <button id="btn-export-code" type="button" class="sketch-btn btn-sky font-hand">Copy save code</button>
+                <button id="btn-import-toggle" type="button" class="sketch-btn font-hand">Load a code</button>
+                <button id="btn-reset-ask" type="button" class="link-btn text-danger font-hand">Reset progress</button>
+              </div>
+              <div id="code-status" class="hidden code-status font-hand"></div>
+              <div id="import-box" class="hidden row gap-sm">
+                <input id="import-input" type="text" placeholder="Paste save code here..." aria-label="Save code" class="input-field import-input" />
+                <button id="btn-import-apply" type="button" class="sketch-btn btn-mint font-hand">Apply</button>
+              </div>
+              <div id="reset-confirm" class="hidden row gap-sm">
+                <span class="font-hand text-note">Clear your high score and all word progress?</span>
+                <button id="btn-reset-yes" type="button" class="sketch-btn btn-coral font-hand">Yes, clear all</button>
+                <button id="btn-reset-no" type="button" class="sketch-btn font-hand">Cancel</button>
+              </div>
+            </div>
+          </details>
+
+          <div id="bank-grid" class="grid-2"></div>
+        </section>
+      </div>
+
+      <!-- AI voice tutor side panel (shown in Voice Tutor mode or while a voice session is live) -->
+      <aside id="ai-tutor-panel" class="hidden ai-panel" aria-label="AI voice tutor">
+        <div class="ai-head">
+          <span id="ai-status-dot" class="ai-status-dot" aria-hidden="true"></span>
+          <div class="ai-head-text">
+            <h2 class="ai-panel-title font-hand">Polly, your voice tutor</h2>
+            <p id="ai-status-text" class="text-note" aria-live="polite"></p>
+          </div>
+          <button id="btn-ai-key-toggle" type="button" class="ghost-btn font-hand" aria-expanded="false" aria-controls="ai-key-box">Settings</button>
+        </div>
+
+        <!-- Bring-your-own Gemini API key and voice settings (collapsed by default) -->
+        <div id="ai-key-box" class="hidden ai-settings-box stack-sm">
+          <label class="field-label font-hand" for="ai-api-key">Gemini API key</label>
+          <input id="ai-api-key" type="password" autocomplete="off" spellcheck="false"
+            placeholder="Paste your Gemini API key" class="input-field ai-key-input" />
+          <p class="text-note">Sent only to the Gemini API from this browser. Never added to save codes.</p>
+          <div class="row gap-sm">
+            <button id="btn-ai-key-save" type="button" class="sketch-btn btn-mint font-hand">Use key</button>
+            <button id="btn-ai-key-clear" type="button" class="hidden link-btn text-danger font-hand">Clear key</button>
+          </div>
+          <label class="row gap-xs check-label text-xs font-hand">
+            <input id="ai-key-remember" type="checkbox" />
+            Remember for this tab
+          </label>
+          <details class="disclosure">
+            <summary class="text-xs font-hand">Voice &amp; model</summary>
+            <div class="ai-advanced">
+              <label class="field-label font-hand" for="ai-voice-select">Voice</label>
+              <select id="ai-voice-select" class="input-field input-compact font-hand"></select>
+              <label class="field-label font-hand" for="ai-model-input">Model</label>
+              <input id="ai-model-input" type="text" spellcheck="false" class="input-field input-compact ai-model-input" />
+            </div>
+          </details>
+        </div>
+
+        <div class="ai-actions">
+          <button id="btn-ai-toggle" type="button" class="sketch-btn btn-mint btn-lg font-hand">Start talking</button>
+          <button id="btn-ai-mute" type="button" class="hidden sketch-btn font-hand" disabled>Mute</button>
+        </div>
+
+        <div id="ai-transcript" class="ai-transcript" aria-live="polite"></div>
+
+        <form id="ai-text-form" class="hidden ai-text-form">
+          <input id="ai-text-input" type="text" autocomplete="off" aria-label="Message to the tutor"
+            placeholder="Or type a message..." class="input-field ai-text-input" disabled />
+          <button id="btn-ai-text-send" type="submit" class="sketch-btn btn-sky font-hand" disabled>Send</button>
+        </form>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
