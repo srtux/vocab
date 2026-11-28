@@ -7,7 +7,9 @@ import type {
   GameController,
   QuizMode,
   TierFilterId,
+  WordTier,
 } from '../types.ts';
+import {WORDS, WORD_GROUPS} from '../words.ts';
 import type {
   TutorMemoryStore,
   TutorPacing,
@@ -342,6 +344,135 @@ export function createVocabTools(
           runtime.uiHost?.clear();
           const snap = game.setGroup(args.group);
           report(`Group → ${snap.groupName}`);
+          return snap;
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'curate_deck',
+      description:
+        'Dynamically curates a custom practice deck matching what the student asks for (e.g. only hard/Advanced words, top must-know SAT words, multiple thematic groups, specific part of speech, topic keyword, missed review words, or a custom sprint size). Automatically skips words the student already knows or mastered unless include_known=true.',
+      parameters: z.object({
+        tiers: z
+          .array(z.union([z.literal(1), z.literal(2), z.literal(3)]))
+          .optional()
+          .describe(
+            'Difficulty tiers to include: 1 (Core), 2 (Intermediate), 3 (Advanced / hard).',
+          ),
+        groups: z
+          .array(z.string())
+          .optional()
+          .describe(
+            'One or more thematic word group IDs or natural names (e.g. ["speech-expression", "Wealth & Poverty"]).',
+          ),
+        top_sat: z
+          .boolean()
+          .optional()
+          .describe(
+            'True to prioritize the top must-know core SAT vocabulary words.',
+          ),
+        part_of_speech: z
+          .string()
+          .optional()
+          .describe(
+            'Filter by part of speech (e.g. "adjective", "verb", "noun").',
+          ),
+        topic_query: z
+          .string()
+          .optional()
+          .describe(
+            'Keyword to match across word, definition, group name, or example.',
+          ),
+        words: z
+          .array(z.string())
+          .optional()
+          .describe('Explicit list of specific vocabulary words to drill.'),
+        only_review: z
+          .boolean()
+          .optional()
+          .describe('True to drill only missed or saved review words.'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .describe(
+            'Number of words in the curated sprint (1-50, default 10).',
+          ),
+        include_known: z
+          .boolean()
+          .optional()
+          .describe(
+            'False by default so known/mastered words are never repeated; set true only if the student explicitly asks to review known words.',
+          ),
+      }),
+      execute: (args) =>
+        runTracked('curate_deck', args, () => {
+          runtime.uiHost?.clear();
+          const snap = game.curateDeck({
+            tiers: args.tiers as readonly WordTier[] | undefined,
+            groups: args.groups,
+            topSat: args.top_sat,
+            partOfSpeech: args.part_of_speech,
+            topicQuery: args.topic_query,
+            words: args.words,
+            onlyReview: args.only_review,
+            limit: args.limit,
+            includeKnown: args.include_known,
+          });
+          report(`Curated ${snap.deckLength}-word deck`);
+          return snap;
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'list_word_groups',
+      description:
+        'Lists all 32 thematic SAT word groups with total word count and how many unlearned words remain in each group so you can recommend or curate the best group.',
+      parameters: z.object({}),
+      execute: () =>
+        runTracked('list_word_groups', {}, () => {
+          const remainingByGroup = new Map<string, number>();
+          for (const w of WORDS) {
+            const st = game.getStat(w.id);
+            if (!st.known && st.streak < 2) {
+              remainingByGroup.set(
+                w.group,
+                (remainingByGroup.get(w.group) ?? 0) + 1,
+              );
+            }
+          }
+          return {
+            totalWords: WORDS.length,
+            groups: WORD_GROUPS.map((g) => ({
+              id: g.id,
+              name: g.name,
+              total: g.count,
+              remaining: remainingByGroup.get(g.id) ?? 0,
+            })),
+          };
+        }),
+    }),
+
+    new FunctionTool({
+      name: 'jump_to_word',
+      description:
+        'Jumps immediately to a specific vocabulary word from the 1,182-word SAT bank and displays it on screen.',
+      parameters: z.object({
+        word: z.string().describe('The exact vocabulary word to jump to.'),
+      }),
+      execute: (args) =>
+        runTracked('jump_to_word', args, () => {
+          runtime.uiHost?.clear();
+          const snap = game.jumpToWord(args.word);
+          if (!snap) {
+            return {
+              ok: false,
+              reason: `Word "${args.word}" is not in the bank.`,
+            };
+          }
+          report(`→ Word: ${snap.currentWord?.word ?? args.word}`);
           return snap;
         }),
     }),

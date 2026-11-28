@@ -3,6 +3,7 @@ import {encodeSaveCode, mergeSaveCode} from './storage.ts';
 import type {
   BankFilterOptions,
   BankStatusFilter,
+  CustomDeckOptions,
   GameSnapshot,
   GameState,
   GradeSpokenResult,
@@ -385,6 +386,141 @@ export class QuizEngine {
 
   setGroup(groupId: string): GameSnapshot {
     return this.buildDeck(this.state.tier, groupId);
+  }
+
+  /**
+   * Builds a custom practice deck dynamically from natural-language criteria
+   * (e.g. "only hard words", "top SAT words", specific groups/POS/topics),
+   * strictly skipping words the player already knows/mastered by default.
+   */
+  buildCustomDeck(opts: CustomDeckOptions): GameSnapshot {
+    this.state.setComplete = false;
+    this.state.tierAllKnown = false;
+    this.state.setGradedCount = 0;
+    this.state.setCorrectCount = 0;
+    this.state.setKnownCount = 0;
+    this.state.setMissedIds = [];
+    this.state.lastKnownUndo = null;
+
+    let pool: WordEntry[] = WORDS.slice();
+
+    if (opts.words && opts.words.length > 0) {
+      const wanted = new Set(opts.words.map((w) => w.trim().toLowerCase()));
+      pool = pool.filter((w) => wanted.has(w.word.toLowerCase()));
+    }
+
+    if (opts.topSat) {
+      pool = pool.filter((w) => w.id <= 250 || w.tier === 1);
+    }
+
+    if (opts.tiers && opts.tiers.length > 0) {
+      const allowedTiers = new Set(opts.tiers);
+      pool = pool.filter((w) => allowedTiers.has(w.tier));
+      if (opts.tiers.length === 1) {
+        this.state.tier = String(opts.tiers[0]) as TierFilterId;
+      } else {
+        this.state.tier = 'all';
+      }
+    } else if (opts.onlyReview) {
+      this.state.tier = 'review';
+    } else {
+      this.state.tier = 'all';
+    }
+
+    if (opts.groups && opts.groups.length > 0) {
+      const resolvedGroups = new Set(
+        opts.groups
+          .map((g) => this.resolveGroupId(g))
+          .filter((id) => id !== 'all'),
+      );
+      if (resolvedGroups.size > 0) {
+        pool = pool.filter((w) => resolvedGroups.has(w.group));
+        this.state.group =
+          resolvedGroups.size === 1 ? Array.from(resolvedGroups)[0] : 'all';
+      } else {
+        this.state.group = 'all';
+      }
+    } else {
+      this.state.group = 'all';
+    }
+
+    if (opts.partOfSpeech?.trim()) {
+      const pos = opts.partOfSpeech.trim().toLowerCase();
+      pool = pool.filter((w) => w.part_of_speech.toLowerCase().includes(pos));
+    }
+
+    if (opts.topicQuery?.trim()) {
+      const q = opts.topicQuery.trim().toLowerCase();
+      pool = pool.filter(
+        (w) =>
+          w.word.toLowerCase().includes(q) ||
+          w.definition.toLowerCase().includes(q) ||
+          w.group_name.toLowerCase().includes(q) ||
+          w.example.toLowerCase().includes(q),
+      );
+    }
+
+    if (opts.onlyReview) {
+      pool = pool.filter((w) => this.needsReview(w.id));
+    }
+
+    // Never repeat words the player already knows/mastered unless explicitly requested.
+    const includeKnown = Boolean(
+      opts.includeKnown || (opts.words && opts.words.length > 0),
+    );
+    const candidates = includeKnown
+      ? pool
+      : pool.filter((w) => !this.isMastered(w.id) || this.needsReview(w.id));
+
+    if (!candidates.length) {
+      this.state.deck = [];
+      this.state.index = 0;
+      this.state.tierAllKnown = pool.length > 0;
+      this.resetCurrentCardStage();
+      this.notifyCardListeners();
+      return this.getSnapshot();
+    }
+
+    const review: WordEntry[] = [];
+    const unseen: WordEntry[] = [];
+    const rest: WordEntry[] = [];
+    for (const w of candidates) {
+      if (this.needsReview(w.id)) review.push(w);
+      else if (this.getStat(w.id).seen === 0) unseen.push(w);
+      else rest.push(w);
+    }
+    const maxLen = Math.max(
+      1,
+      Math.min(50, Math.floor(opts.limit ?? this.setSize)),
+    );
+    const ordered = [...shuffle(review), ...shuffle(unseen), ...shuffle(rest)];
+    this.state.deck = ordered.slice(0, maxLen);
+    this.state.index = 0;
+    this.resetCurrentCardStage();
+    this.notifyCardListeners();
+    return this.getSnapshot();
+  }
+
+  /** Jumps directly to a specific vocabulary word in the bank. */
+  jumpToWord(word: string): GameSnapshot | null {
+    const clean = word.trim().toLowerCase();
+    if (!clean) return null;
+    const entry = WORDS.find((w) => w.word.toLowerCase() === clean);
+    if (!entry) return null;
+
+    this.state.setComplete = false;
+    this.state.tierAllKnown = false;
+    const existingIdx = this.state.deck.findIndex((w) => w.id === entry.id);
+    if (existingIdx >= 0) {
+      this.state.index = existingIdx;
+    } else {
+      const insertAt = Math.min(this.state.index, this.state.deck.length);
+      this.state.deck.splice(insertAt, 0, entry);
+      this.state.index = insertAt;
+    }
+    this.resetCurrentCardStage();
+    this.notifyCardListeners();
+    return this.getSnapshot();
   }
 
   setMode(mode: QuizMode): GameSnapshot {

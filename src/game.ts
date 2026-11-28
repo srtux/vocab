@@ -5,6 +5,7 @@ import {loadPersistedState, savePersistedState} from './storage.ts';
 import {appTelemetry} from './telemetry/otel.ts';
 import type {
   BankFilterOptions,
+  CustomDeckOptions,
   GameController,
   GameSnapshot,
   GradeSpokenResult,
@@ -124,6 +125,36 @@ export function createGameController(): GameController {
 
   function setGroup(groupId: string): GameSnapshot {
     return buildDeck(engine.state.tier, groupId);
+  }
+
+  function curateDeck(opts: CustomDeckOptions): GameSnapshot {
+    return appTelemetry.withSpan(
+      'quiz.curate_deck',
+      {
+        'app.quiz.top_sat': Boolean(opts.topSat),
+        'app.quiz.only_review': Boolean(opts.onlyReview),
+        'app.quiz.topic_query': opts.topicQuery,
+        'app.quiz.pos': opts.partOfSpeech,
+      },
+      (span) => {
+        const snap = engine.buildCustomDeck(opts);
+        span.setAttribute('app.deck.length', snap.deckLength);
+        viewCard.renderTierBar();
+        viewCard.renderGroupBar();
+        viewCard.renderCard();
+        return snap;
+      },
+    );
+  }
+
+  function jumpToWord(word: string): GameSnapshot | null {
+    const snap = engine.jumpToWord(word);
+    if (!snap) return null;
+    appTelemetry.log('INFO', 'quiz.jump_to_word', `Jumped to "${word}"`, {
+      'app.word': word,
+    });
+    viewCard.renderCard();
+    return snap;
   }
 
   function setMode(mode: QuizMode): GameSnapshot {
@@ -653,6 +684,8 @@ export function createGameController(): GameController {
     getStat: (id: number): WordStat => engine.getStat(id),
     setMode,
     buildDeck,
+    curateDeck,
+    jumpToWord,
     setGroup,
     revealChoices,
     chooseOption,

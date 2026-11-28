@@ -30,6 +30,8 @@ function createHeadlessGame(): GameController {
       group?: string,
       opts?: {includeKnown?: boolean},
     ) => engine.buildDeck(tier, group, opts),
+    curateDeck: (opts) => engine.buildCustomDeck(opts),
+    jumpToWord: (word) => engine.jumpToWord(word),
     setGroup: (group: string) => engine.setGroup(group),
     revealChoices: () => engine.revealChoices().snapshot,
     chooseOption: (idx: number) => engine.chooseOption(idx).snapshot,
@@ -66,7 +68,7 @@ function createHeadlessGame(): GameController {
 }
 
 describe('VocabLiveTutor and ADK FunctionTools', () => {
-  it('registers all 23 tools, emits OTel execute_tool spans, and mutates state/memory/UI cleanly', async () => {
+  it('registers all 26 tools, emits OTel execute_tool spans, and mutates state/memory/UI cleanly', async () => {
     const game = createHeadlessGame();
     const toolLogs: string[] = [];
     const memory = new TutorMemoryStore(null);
@@ -94,7 +96,7 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     });
     const byName = new Map(tools.map((t) => [t.name, t]));
 
-    expect(tools.length).toBe(23);
+    expect(tools.length).toBe(26);
 
     const runTool = (name: string, args: Record<string, unknown>) => {
       const tool = byName.get(name)!;
@@ -171,11 +173,32 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     expect(cardRes.ok).toBe(true);
     expect(lastMountedTitle).toBe('Benevolent Roots');
 
+    // Dynamic curation, group listing, and jump_to_word tools.
+    const curated = (await runTool('curate_deck', {
+      tiers: [3],
+      limit: 6,
+    })) as {deckLength: number; currentWord: {tier: number; known: boolean}};
+    expect(curated.deckLength).toBe(6);
+    expect(curated.currentWord.tier).toBe(3);
+    expect(curated.currentWord.known).toBe(false);
+
+    const groupsList = (await runTool('list_word_groups', {})) as {
+      totalWords: number;
+      groups: Array<{id: string; remaining: number}>;
+    };
+    expect(groupsList.totalWords).toBe(WORDS.length);
+    expect(groupsList.groups.length).toBe(32);
+
+    const jumped = (await runTool('jump_to_word', {word: 'ubiquitous'})) as {
+      currentWord: {word: string};
+    };
+    expect(jumped.currentWord.word).toBe('ubiquitous');
+
     // Every tool call produced an OTel execute_tool span.
     const toolSpans = telemetry
       .getSpans()
       .filter((s) => s.attributes['gen_ai.operation.name'] === 'execute_tool');
-    expect(toolSpans.length).toBe(8);
+    expect(toolSpans.length).toBe(11);
   });
 
   it('suppresses duplicate prompt turns when tools advance cards, and keeps prompts brief', async () => {
@@ -228,9 +251,10 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     await tutor.start({apiKey: 'key-brief', enableMicrophone: false});
     await Promise.resolve();
 
-    // System instruction enforces brief spelling and forbids filler.
+    // System instruction enforces brief spelling, brisk upbeat tone, and forbids filler.
     expect(capturedInstruction).toContain('spell it letter-by-letter');
-    expect(capturedInstruction).toContain('NEVER say filler');
+    expect(capturedInstruction).toContain('NEVER say robotic filler');
+    expect(capturedInstruction).toContain('brisk, upbeat, lively pace');
     expect(buildSystemInstruction(memory.getSnapshot())).toContain(
       '[Learner Memory]',
     );

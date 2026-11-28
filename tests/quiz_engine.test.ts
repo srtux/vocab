@@ -288,4 +288,26 @@ describe('QuizEngine', () => {
     expect(engine.startNextSet().deckLength).toBe(3);
     expect(engine.buildDeck('all', 'all').tierAllKnown).toBe(false);
   });
+
+  it('curates custom decks by tier/topSat/group and never repeats known or mastered words', () => {
+    const engine = new QuizEngine();
+    const hardWords = WORDS.filter((w) => w.tier === 3);
+    // Mark half the hard words as known or mastered.
+    for (const w of hardWords.slice(0, 20)) {
+      engine.setKnownById(w.id, true);
+    }
+    const snap = engine.buildCustomDeck({tiers: [3], limit: 12});
+    expect(snap.deckLength).toBe(12);
+    expect(engine.state.deck.every((w) => w.tier === 3)).toBe(true);
+    expect(engine.state.deck.some((w) => engine.isMastered(w.id))).toBe(false);
+
+    const topSat = engine.buildCustomDeck({topSat: true, limit: 8});
+    expect(topSat.deckLength).toBe(8);
+    expect(engine.state.deck.every((w) => w.id <= 250 || w.tier === 1)).toBe(
+      true,
+    );
+
+    const jumped = engine.jumpToWord('ubiquitous');
+    expect(jumped?.currentWord?.word).toBe('ubiquitous');
+  });
 });

@@ -154,6 +154,19 @@ export interface BankFilterOptions {
   hideMeanings?: boolean;
 }
 
+/** Dynamic deck-curation criteria used by the adaptive AI tutor. */
+export interface CustomDeckOptions {
+  tiers?: readonly WordTier[];
+  groups?: readonly string[];
+  partOfSpeech?: string;
+  topicQuery?: string;
+  words?: readonly string[];
+  onlyReview?: boolean;
+  topSat?: boolean;
+  limit?: number;
+  includeKnown?: boolean;
+}
+
 export interface GameController {
   readonly state: GameState;
   getSnapshot(): GameSnapshot;
@@ -164,6 +177,8 @@ export interface GameController {
     groupId?: string,
     opts?: {includeKnown?: boolean},
   ): GameSnapshot;
+  curateDeck(opts: CustomDeckOptions): GameSnapshot;
+  jumpToWord(word: string): GameSnapshot | null;
   setGroup(groupId: string): GameSnapshot;
   revealChoices(): GameSnapshot;
   chooseOption(index: number): GameSnapshot;
