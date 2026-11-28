@@ -360,7 +360,7 @@ export function createVocabTools(
         'Dynamically curates a custom practice deck matching what the student asks for (e.g. only hard/Advanced words, top must-know SAT words, multiple thematic groups, specific part of speech, topic keyword, missed review words, or a custom sprint size). Automatically skips words the student already knows or mastered unless include_known=true.',
       parameters: z.object({
         tiers: z
-          .array(z.union([z.literal(1), z.literal(2), z.literal(3)]))
+          .array(z.number().int().min(1).max(3))
           .optional()
           .describe(
             'Difficulty tiers to include: 1 (Core), 2 (Intermediate), 3 (Advanced / hard).',
@@ -416,8 +416,11 @@ export function createVocabTools(
       execute: (args) =>
         runTracked('curate_deck', args, () => {
           runtime.uiHost?.clear();
+          const validTiers = args.tiers?.filter(
+            (t): t is WordTier => t === 1 || t === 2 || t === 3,
+          );
           const snap = game.curateDeck({
-            tiers: args.tiers as readonly WordTier[] | undefined,
+            tiers: validTiers && validTiers.length > 0 ? validTiers : undefined,
             groups: args.groups,
             topSat: args.top_sat,
             partOfSpeech: args.part_of_speech,

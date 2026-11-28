@@ -431,4 +431,42 @@ describe('VocabLiveTutor and ADK FunctionTools', () => {
     tutor.stop();
     expect(tutor.currentStatus).toBe('idle');
   });
+
+  it('emits strictly Gemini Live-compatible FunctionDeclaration schemas for all 26 tools', () => {
+    const game = createHeadlessGame();
+    const tools = createVocabTools(game);
+    expect(tools.length).toBe(26);
+
+    const violations: string[] = [];
+    const walk = (node: unknown, path: string): void => {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        node.forEach((item, idx) => walk(item, `${path}[${idx}]`));
+        return;
+      }
+      const obj = node as Record<string, unknown>;
+      if ('anyOf' in obj || 'oneOf' in obj || 'const' in obj) {
+        violations.push(`Unsupported schema keyword at ${path}`);
+      }
+      if ('enum' in obj) {
+        if (
+          obj.type !== 'STRING' ||
+          !Array.isArray(obj.enum) ||
+          obj.enum.some((v) => typeof v !== 'string')
+        ) {
+          violations.push(`Non-string enum at ${path}: ${JSON.stringify(obj)}`);
+        }
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        walk(v, `${path}.${k}`);
+      }
+    };
+
+    for (const tool of tools) {
+      const decl = tool._getDeclaration();
+      expect(decl).toBeDefined();
+      walk(decl, tool.name);
+    }
+    expect(violations).toEqual([]);
+  });
 });
